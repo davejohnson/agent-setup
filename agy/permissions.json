@@ -1,0 +1,23 @@
+{
+  "allow": [
+    "mcp(fetch/*)",
+    "command(gh pr view)",
+    "command(gh pr list)",
+    "command(gh pr checks)",
+    "command(gh pr diff)",
+    "command(gh pr status)",
+    "command(gh issue view)",
+    "command(gh issue list)",
+    "command(gh run view)",
+    "command(gh run list)",
+    "unsandboxed(gh pr view)",
+    "unsandboxed(gh pr list)",
+    "unsandboxed(gh pr checks)",
+    "unsandboxed(gh pr diff)",
+    "unsandboxed(gh pr status)",
+    "unsandboxed(gh issue view)",
+    "unsandboxed(gh issue list)",
+    "unsandboxed(gh run view)",
+    "unsandboxed(gh run list)"
+  ]
+}

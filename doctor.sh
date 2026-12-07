@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PASS_COUNT=0
+WARN_COUNT=0
+FAIL_COUNT=0
+
+pass() {
+  PASS_COUNT=$((PASS_COUNT + 1))
+  printf '[PASS] %s\n' "$*"
+}
+
+warn() {
+  WARN_COUNT=$((WARN_COUNT + 1))
+  printf '[WARN] %s\n' "$*"
+}
+
+fail() {
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  printf '[FAIL] %s\n' "$*"
+}
+
+skip() {
+  printf '[SKIP] %s\n' "$*"
+}
+
+check_cmd() {
+  local cmd="$1"
+  local required="${2:-required}"
+  local resolved
+  if resolved="$(command -v "$cmd" 2>/dev/null)"; then
+    pass "$cmd -> $resolved"
+  elif [ "$required" = "optional" ]; then
+    warn "$cmd not found on PATH (optional)"
+  else
+    fail "$cmd not found on PATH (run ./bootstrap.sh)"
+  fi
+}
+
+check_symlink() {
+  local dst="$1"
+  local expected_src="$2"
+  if [ -L "$dst" ]; then
+    local actual
+    actual="$(readlink "$dst")"
+    if [ "$actual" = "$expected_src" ]; then
+      pass "$dst -> $expected_src"
+    else
+      fail "$dst points to $actual (expected $expected_src)"
+    fi
+  elif [ -e "$dst" ]; then
+    fail "$dst exists as a regular file/directory, not a symlink to $expected_src (run ./sync.sh)"
+  else
+    fail "$dst is missing (expected symlink to $expected_src; run ./sync.sh)"
+  fi
+}
+
+check_skills_dir() {
+  local target_skills_dir="$1"
+  local skill_dir
+  for skill_dir in "$REPO_DIR"/shared/skills/*; do
+    [ -d "$skill_dir" ] || continue
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    local skill_name
+    skill_name="$(basename "$skill_dir")"
+    case "$skill_name" in
+      hypervibe|hypervibe-architecture) continue ;;
+    esac
+    check_symlink "$target_skills_dir/$skill_name" "$skill_dir"
+  done
+}
+
+check_permissions_merged() {
+  local src_json="$1"
+  local dst_settings="$2"
+  local label="$3"
+
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "Cannot inspect $label permissions without jq"
+    return 0
+  fi
+
+  if [ ! -f "$dst_settings" ]; then
+    fail "$dst_settings does not exist (run ./sync.sh)"
+    return 0
+  fi
+
+  if [ ! -r "$dst_settings" ]; then
+    warn "$dst_settings is not readable from this environment; verify manually"
+    return 0
+  fi
+
+  if ! jq empty "$dst_settings" >/dev/null 2>&1; then
+    fail "$dst_settings contains invalid JSON"
+    return 0
+  fi
+
+  local missing
+  missing="$(
+    jq -r --slurpfile src "$src_json" '
+      (.permissions.allow // []) as $cur
+      | ($src[0].allow // [])[]
+      | . as $item
+      | select(($cur | index($item)) == null)
+    ' "$dst_settings"
+  )"
+
+  if [ -z "$missing" ]; then
+    pass "$label permissions merged in $dst_settings"
+  else
+    local count
+    count="$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
+    fail "$label is missing $count allow rule(s) in $dst_settings (run ./sync.sh)"
+  fi
+}
+
+printf '=== Prerequisites ===\n'
+check_cmd rg required
+check_cmd ast-grep required
+check_cmd gh required
+check_cmd jq required
+check_cmd uv required
+check_cmd uvx required
+check_cmd node optional
+check_cmd npx optional
+
+# Verify uvx is visible to non-login shells / MCP hosts
+if command -v uvx >/dev/null 2>&1; then
+  if env PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" command -v uvx >/dev/null 2>&1; then
+    pass "uvx is on standard non-login PATH"
+  else
+    warn "uvx is not in /usr/local/bin or /opt/homebrew/bin; non-login MCP hosts may not find it"
+  fi
+fi
+
+printf '\n=== GitHub Auth ===\n'
+if command -v gh >/dev/null 2>&1; then
+  if gh auth status >/dev/null 2>&1; then
+    pass "gh auth status succeeded"
+  else
+    warn "gh is not authenticated (run: gh auth login)"
+  fi
+else
+  warn "Skipping gh auth check (gh not installed)"
+fi
+
+printf '\n=== Shared (~/.agents) ===\n'
+if [ -d "$HOME/.agents/.git" ]; then
+  warn "$HOME/.agents/.git still exists (legacy agents repo checkout)"
+fi
+check_symlink "$HOME/.agents/guidance" "$REPO_DIR/shared/guidance"
+check_skills_dir "$HOME/.agents/skills"
+
+printf '\n=== Antigravity (agy) ===\n'
+if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then
+  check_symlink "$HOME/.gemini/config/AGENTS.md" "$REPO_DIR/shared/AGENTS.md"
+  check_skills_dir "$HOME/.gemini/config/skills"
+  check_symlink "$HOME/.gemini/config/mcp_config.json" "$REPO_DIR/agy/mcp_config.json"
+  check_permissions_merged "$REPO_DIR/agy/permissions.json" "$HOME/.gemini/antigravity-cli/settings.json" "agy"
+else
+  skip "agy not installed"
+fi
+
+printf '\n=== Codex ===\n'
+if command -v codex >/dev/null 2>&1 || [ -d "$HOME/.codex" ]; then
+  check_symlink "$HOME/.codex/AGENTS.md" "$REPO_DIR/shared/AGENTS.md"
+  if [ -f "$REPO_DIR/shared/guidance/bug-fixes.md" ]; then
+    check_symlink "$HOME/.codex/guidance/bug-fixes.md" "$REPO_DIR/shared/guidance/bug-fixes.md"
+  fi
+  check_symlink "$HOME/.codex/rules/agent-setup.rules" "$REPO_DIR/codex/agent-setup.rules"
+  if command -v codex >/dev/null 2>&1; then
+    if codex mcp get fetch >/dev/null 2>&1; then
+      pass "codex fetch MCP server registered"
+    else
+      fail "codex fetch MCP server not registered (run ./sync.sh)"
+    fi
+  else
+    warn "codex binary not on PATH; skipped MCP check"
+  fi
+else
+  skip "codex not installed"
+fi
+
+printf '\n=== Claude Code ===\n'
+if command -v claude >/dev/null 2>&1 || [ -d "$HOME/.claude" ]; then
+  check_symlink "$HOME/.claude/CLAUDE.md" "$REPO_DIR/shared/AGENTS.md"
+  check_skills_dir "$HOME/.claude/skills"
+  check_permissions_merged "$REPO_DIR/claude/permissions.json" "$HOME/.claude/settings.json" "claude"
+else
+  skip "claude not installed"
+fi
+
+printf '\nSummary: %d passed, %d warning(s), %d failed\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
+if [ "$FAIL_COUNT" -gt 0 ]; then
+  exit 1
+fi

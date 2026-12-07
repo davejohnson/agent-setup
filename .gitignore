@@ -1,0 +1,7 @@
+.DS_Store
+*.bak
+*.tmp
+
+# Skills installed and managed by external CLIs (e.g. `hypervibe install codex`)
+shared/skills/hypervibe/
+shared/skills/hypervibe-architecture/
