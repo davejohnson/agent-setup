@@ -1,6 +1,9 @@
 # Working agreements
 
 Lead with the result, action or blocker and why it matters. Use everyday words.
+Write in plain English, not walls of file paths, inline code spans, or file links.
+Mention a file path only when I need to open, edit, or run that exact file;
+otherwise describe the concept or change in normal words.
 Separate observations from assumptions. Report failures, uncertainty and unverified
 outcomes. Correct overstatements. Keep technical proof in the PR or log unless it
 helps a decision. After approved work, keep the result and link brief.
