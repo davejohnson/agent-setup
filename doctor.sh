@@ -99,10 +99,14 @@ check_permissions_merged() {
   local missing
   missing="$(
     jq -r --slurpfile src "$src_json" '
-      (.permissions.allow // []) as $cur
-      | ($src[0].allow // [])[]
+      . as $doc
+      | ["allow", "ask", "deny"][]
+      | . as $k
+      | ($doc.permissions[$k] // []) as $cur
+      | ($src[0][$k] // [])[]
       | . as $item
       | select(($cur | index($item)) == null)
+      | "\($k): \($item)"
     ' "$dst_settings"
   )"
 
@@ -111,7 +115,7 @@ check_permissions_merged() {
   else
     local count
     count="$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
-    fail "$label is missing $count allow rule(s) in $dst_settings (run ./sync.sh)"
+    fail "$label is missing $count permission rule(s) in $dst_settings (run ./sync.sh)"
   fi
 }
 

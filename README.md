@@ -31,7 +31,7 @@ agent-setup/
 | Shared guidance | `shared/guidance/` | `~/.agents/guidance` | `~/.agents/guidance` (+ `~/.codex/guidance/bug-fixes.md`) | `~/.agents/guidance` |
 | Shared skills | `shared/skills/<name>` | `~/.gemini/config/skills/<name>` | `~/.agents/skills/<name>` | `~/.claude/skills/<name>` |
 | Web fetch MCP | `uvx mcp-server-fetch` | `~/.gemini/config/mcp_config.json` | `codex mcp add fetch -- uvx mcp-server-fetch` | Built-in `WebSearch` + `WebFetch` (optional `--with-claude-fetch-mcp`) |
-| Read-only `gh` + web allow rules | Per-tool policy file | `jq`-merged into `~/.gemini/antigravity-cli/settings.json` (`.permissions.allow`) | Symlinked to `~/.codex/rules/agent-setup.rules` (preserves `default.rules`) | `jq`-merged into `~/.claude/settings.json` (`.permissions.allow`) |
+| Read-only `gh`, routine `git`, & web policies | Per-tool policy file | `jq`-merged into `~/.gemini/antigravity-cli/settings.json` (`.permissions.allow`/`ask`) | Symlinked to `~/.codex/rules/agent-setup.rules` (preserves `default.rules`) | `jq`-merged into `~/.claude/settings.json` (`.permissions.allow`/`ask`) |
 
 ### Safety guarantees
 

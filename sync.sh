@@ -109,7 +109,7 @@ link_path() {
   log "Linked $dst -> $src"
 }
 
-merge_permissions_allow() {
+merge_permissions() {
   local src_json="$1"
   local dst_settings="$2"
   local default_mode="${3:-644}"
@@ -124,8 +124,8 @@ merge_permissions_allow() {
     return 0
   fi
 
-  local new_allow
-  new_allow="$(jq -c '.allow // []' "$src_json")"
+  local src_policy
+  src_policy="$(jq -c '{allow: (.allow // []), ask: (.ask // []), deny: (.deny // [])}' "$src_json")"
 
   local existed=0
   local existing_json="{}"
@@ -140,10 +140,17 @@ merge_permissions_allow() {
 
   local missing_count
   missing_count="$(
-    printf '%s\n' "$existing_json" | jq --argjson new_allow "$new_allow" '
-      (.permissions.allow // []) as $cur
-      | [$new_allow[] | . as $item | select(($cur | index($item)) == null)]
-      | length
+    printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
+      . as $doc
+      | ["allow", "ask", "deny"]
+      | map(
+          . as $k
+          | ($doc.permissions[$k] // []) as $cur
+          | ($src[$k] // [])
+          | map(. as $item | select(($cur | index($item)) == null))
+          | length
+        )
+      | add
     '
   )"
 
@@ -160,11 +167,17 @@ merge_permissions_allow() {
   local tmp_file
   tmp_file="$(mktemp "$(dirname "$dst_settings")/.agent-setup.XXXXXX")"
 
-  printf '%s\n' "$existing_json" | jq --argjson new_allow "$new_allow" '
+  printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
     .permissions = (.permissions // {})
-    | .permissions.allow = (
-        ((.permissions.allow // []) + $new_allow)
-        | reduce .[] as $item ([]; if (index($item) != null) then . else . + [$item] end)
+    | reduce ["allow", "ask", "deny"][] as $k (.;
+        if (($src[$k] // []) | length) > 0 then
+          .permissions[$k] = (
+            ((.permissions[$k] // []) + $src[$k])
+            | reduce .[] as $item ([]; if (index($item) != null) then . else . + [$item] end)
+          )
+        else
+          .
+        end
       )
   ' > "$tmp_file"
 
@@ -223,7 +236,7 @@ if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then
   link_path "$REPO_DIR/shared/AGENTS.md" "$HOME/.gemini/config/AGENTS.md"
   sync_skills_into "$HOME/.gemini/config/skills"
   link_path "$REPO_DIR/agy/mcp_config.json" "$HOME/.gemini/config/mcp_config.json"
-  merge_permissions_allow "$REPO_DIR/agy/permissions.json" "$HOME/.gemini/antigravity-cli/settings.json" 600
+  merge_permissions "$REPO_DIR/agy/permissions.json" "$HOME/.gemini/antigravity-cli/settings.json" 600
 else
   log "Skipping agy (not installed)"
 fi
@@ -258,7 +271,7 @@ if command -v claude >/dev/null 2>&1 || [ -d "$HOME/.claude" ]; then
   log "Configuring claude..."
   link_path "$REPO_DIR/shared/AGENTS.md" "$HOME/.claude/CLAUDE.md"
   sync_skills_into "$HOME/.claude/skills"
-  merge_permissions_allow "$REPO_DIR/claude/permissions.json" "$HOME/.claude/settings.json" 600
+  merge_permissions "$REPO_DIR/claude/permissions.json" "$HOME/.claude/settings.json" 600
 
   if [ "$WITH_CLAUDE_FETCH_MCP" -eq 1 ]; then
     if ! command -v claude >/dev/null 2>&1; then
