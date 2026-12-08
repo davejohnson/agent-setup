@@ -16,6 +16,10 @@ Usage:
   --post             With --pr: post each review as a pull request comment.
   --base <ref>       Local mode: compare against this ref (default: the
                      remote's default branch).
+  --model <name>=<model>
+                     Model for one reviewer, for example codex=gpt-6.1-sol or
+                     agy=gemini-4-neon-high. Repeatable. Without it each
+                     reviewer uses its CLI's own default model.
 
 Run it from inside the repository. Without --pr it reviews everything on the
 current branch since it left the base, including uncommitted changes.
@@ -24,7 +28,10 @@ Reviewers run headless and read-only, in parallel. Their reviews are printed
 to stdout. A reviewer cannot itself request reviews.
 
 Environment:
-  CROSS_REVIEW_TIMEOUT  Seconds allowed per reviewer (default 1200).
+  CROSS_REVIEW_TIMEOUT       Seconds allowed per reviewer (default 1200).
+  CROSS_REVIEW_CLAUDE_MODEL  Default model for the claude reviewer.
+  CROSS_REVIEW_CODEX_MODEL   Default model for the codex reviewer.
+  CROSS_REVIEW_AGY_MODEL     Default model for the agy reviewer.
 EOF
 }
 
@@ -54,6 +61,18 @@ if [ -n "${CROSS_REVIEW_ACTIVE:-}" ]; then
   die "this agent is already acting as a peer reviewer; reviewers must not request reviews"
 fi
 
+model_claude="${CROSS_REVIEW_CLAUDE_MODEL:-}"
+model_codex="${CROSS_REVIEW_CODEX_MODEL:-}"
+model_agy="${CROSS_REVIEW_AGY_MODEL:-}"
+
+model_for() {
+  case "$1" in
+    claude) printf '%s' "$model_claude" ;;
+    codex) printf '%s' "$model_codex" ;;
+    agy) printf '%s' "$model_agy" ;;
+  esac
+}
+
 self=""
 reviewers=""
 pr=""
@@ -80,6 +99,25 @@ while [ $# -gt 0 ]; do
     --base)
       [ $# -ge 2 ] || die "--base needs a ref"
       base="$2"
+      shift 2
+      ;;
+    --model)
+      [ $# -ge 2 ] || die "--model needs <name>=<model>"
+      model_name="${2%%=*}"
+      model_value="${2#*=}"
+      case "$2" in
+        *=*) ;;
+        *) die "--model needs <name>=<model>, for example codex=gpt-6.1-sol" ;;
+      esac
+      is_agent "$model_name" || die "--model names an unknown reviewer: $model_name"
+      case "$model_value" in
+        ""|-*) die "--model needs a model name after $model_name=" ;;
+      esac
+      case "$model_name" in
+        claude) model_claude="$model_value" ;;
+        codex) model_codex="$model_value" ;;
+        agy) model_agy="$model_value" ;;
+      esac
       shift 2
       ;;
     --post)
@@ -260,10 +298,15 @@ with_timeout() {
 run_reviewer() {
   local name="$1" bin="$2"
   local out="$work/$name.md" log="$work/$name.log"
+  local model
+  model="$(model_for "$name")"
+  local -a model_args=()
   case "$name" in
     claude)
       # Only file reading tools, and none of the user's MCP servers.
+      [ -z "$model" ] || model_args=(--model "$model")
       with_timeout "$bin" -p "$prompt" --tools "Read,Grep,Glob" --strict-mcp-config \
+        ${model_args[@]+"${model_args[@]}"} \
         > "$out" 2> "$log" < /dev/null
       ;;
     codex)
@@ -305,7 +348,9 @@ run_reviewer() {
         printf 'a Codex MCP server is still enabled, so no review was run\n' >> "$log"
         return 1
       fi
+      [ -z "$model" ] || model_args=(-m "$model")
       with_timeout "$bin" exec -s read-only --ephemeral --color never --disable apps \
+        ${model_args[@]+"${model_args[@]}"} \
         ${overrides[@]+"${overrides[@]}"} -o "$out" "$prompt" \
         >> "$log" 2>&1 < /dev/null
       ;;
@@ -317,7 +362,9 @@ run_reviewer() {
       local agy_prompt="$prompt
 
 Use only your file reading and searching tools. Do not run shell commands: nobody is present to approve one, and a refused command ends the review with no output."
-      with_timeout "$bin" --mode plan --print-timeout "${timeout_seconds}s" -p "$agy_prompt" \
+      [ -z "$model" ] || model_args=(--model "$model")
+      with_timeout "$bin" --mode plan --print-timeout "${timeout_seconds}s" \
+        ${model_args[@]+"${model_args[@]}"} -p "$agy_prompt" \
         > "$out" 2> "$log" < /dev/null
       ;;
   esac
@@ -353,7 +400,9 @@ for reviewer in $started; do
     [ "$pid" = "$reviewer_pid" ] || remaining_pids="$remaining_pids $pid"
   done
   reviewer_pids="$remaining_pids"
-  printf '\n===== Peer review by %s =====\n' "$reviewer"
+  reviewer_label="$reviewer"
+  [ -z "$(model_for "$reviewer")" ] || reviewer_label="$reviewer ($(model_for "$reviewer"))"
+  printf '\n===== Peer review by %s =====\n' "$reviewer_label"
   if [ "$status" -ne 0 ] || [ ! -s "$work/$reviewer.md" ]; then
     failed="$failed $reviewer"
     printf '(no review: %s exited with status %s)\n' "$reviewer" "$status"
@@ -373,7 +422,7 @@ for reviewer in $started; do
   fi
   if [ "$post" -eq 1 ]; then
     {
-      printf '### Peer review by %s\n\n' "$reviewer"
+      printf '### Peer review by %s\n\n' "$reviewer_label"
       printf 'Reviewed commit `%s`. Automated read-only review requested through the cross-review skill.\n\n' "$head_sha"
       cat "$work/$reviewer.md"
     } > "$work/$reviewer.comment.md"

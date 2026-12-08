@@ -116,6 +116,15 @@ check "asks the other two agents and succeeds" \
 run "$SCRIPT" --reviewer codex --reviewer codex
 check "a repeated reviewer is asked once" '[ "$status" -eq 0 ] && [ "$(count "Peer review by codex")" -eq 1 ]'
 
+: > "$sandbox/args.log"
+run env CROSS_REVIEW_AGY_MODEL=neon-env "$SCRIPT" --reviewer claude --reviewer codex --reviewer agy \
+  --model claude=opus-x --model codex=sol-x
+check "each reviewer gets the model chosen for it" \
+  '[ "$status" -eq 0 ] && grep -q -- "--model opus-x" "$sandbox/args.log" && grep -q "^codex: exec .* -m sol-x " "$sandbox/args.log" && grep -q "^agy: --mode plan .*--model neon-env -p" "$sandbox/args.log" && has "Peer review by codex (sol-x)"'
+
+run "$SCRIPT" --self claude --model nobody=x
+check "a model for an unknown reviewer is refused" '[ "$status" -ne 0 ] && has "unknown reviewer: nobody"'
+
 run env STUB_CODEX_MODE=fail "$SCRIPT" --self claude
 check "a failing reviewer makes the run fail" '[ "$status" -ne 0 ] && has "no review: codex" && has "Finding from agy."'
 

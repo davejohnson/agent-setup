@@ -16,6 +16,11 @@ see exactly the files you see.
 `<you>` is the CLI you are running in: `claude`, `codex` or `agy`. The other
 two review. Use `--reviewer <name>` instead to ask only one.
 
+Each reviewer uses its CLI's default model unless told otherwise. When the
+user names a model for a reviewer, pass it with `--model <name>=<model>`, for
+example `--model codex=gpt-6.1-sol --model agy=gemini-4-neon-high`. Do not
+choose a different model on your own.
+
 ## Choose the scope
 
 - **Local work, no pull request yet:** run it with only `--self`. It reviews
