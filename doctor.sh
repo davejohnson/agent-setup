@@ -117,6 +117,10 @@ check_permissions_merged() {
         (
           select($src[0].defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default"))
           | "defaultMode: \($src[0].defaultMode)"
+        ),
+        (
+          select($src[0].agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default"))
+          | "agentMode: \($src[0].agentMode)"
         )
     ' "$dst_settings"
   )"

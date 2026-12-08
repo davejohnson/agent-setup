@@ -126,6 +126,7 @@ merge_permissions() {
 
   local src_policy
   src_policy="$(jq -c '{
+    agentMode: (.agentMode // null),
     defaultMode: (.defaultMode // null),
     allow: (.allow // []),
     ask: (.ask // []),
@@ -164,6 +165,7 @@ merge_permissions() {
           | add
         )
         + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
+        + (if ($src.agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default")) then 1 else 0 end)
       | . as $add_count
       | (
           ["allow", "ask", "deny"]
@@ -197,7 +199,12 @@ merge_permissions() {
   tmp_file="$(mktemp "$(dirname "$dst_settings")/.agent-setup.XXXXXX")"
 
   printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
-    .permissions = (.permissions // {})
+    (if ($src.agentMode != null and (.agentMode == null or .agentMode == "" or .agentMode == "default")) then
+       .agentMode = $src.agentMode
+     else
+       .
+     end)
+    | .permissions = (.permissions // {})
     | if ($src.defaultMode != null and (.permissions.defaultMode == null or .permissions.defaultMode == "default")) then
         .permissions.defaultMode = $src.defaultMode
       else
