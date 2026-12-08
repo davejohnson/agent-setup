@@ -85,7 +85,7 @@
     "command(npm run check)",
     "command(npm run format)",
     "command(npm run verify)",
-    "command(regex:npm run (test|typecheck|lint|build|check|format|verify):[a-zA-Z0-9_-]+( .*)?)",
+    "command(regex:npm run (test|typecheck|lint|build|check|format|verify):[a-zA-Z0-9_-]+)",
     "command(pnpm test)",
     "command(pnpm typecheck)",
     "command(pnpm lint)",
@@ -112,13 +112,23 @@
     "command(go vet)"
   ],
   "ask": [
-    "command(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)",
+    "command(git push --force)",
+    "command(git push -f)",
+    "command(git push --force-with-lease)",
+    "command(git push --mirror)",
+    "command(git push --delete)",
+    "command(regex:git push (-[a-zA-Z]*f[a-zA-Z]*|\\+.*))",
+    "command(regex:git push .* (--force|--force-with-lease|--mirror|--delete|-[a-zA-Z]*f[a-zA-Z]*|\\+.*))",
+    "command(regex:git push .* .* (--force|--force-with-lease|--mirror|--delete|-[a-zA-Z]*f[a-zA-Z]*|\\+.*))",
     "command(git branch -D)",
     "command(git stash drop)",
     "command(git stash clear)",
     "command(git reset --hard)",
     "command(git clean)",
-    "command(regex:find (.* )?(-delete|-exec|-execdir|-ok|-okdir)( .*)?)"
+    "command(regex:find .* (-delete|-exec|-execdir|-ok|-okdir))",
+    "command(regex:find .* .* (-delete|-exec|-execdir|-ok|-okdir))",
+    "command(regex:find .* .* .* (-delete|-exec|-execdir|-ok|-okdir))",
+    "command(regex:find .* .* .* .* (-delete|-exec|-execdir|-ok|-okdir))"
   ],
   "remove": {
     "allow": [
@@ -134,10 +144,13 @@
       "unsandboxed(git fetch)",
       "unsandboxed(git pull)",
       "unsandboxed(git push)",
-      "unsandboxed(git clone)"
+      "unsandboxed(git clone)",
+      "command(regex:npm run (test|typecheck|lint|build|check|format|verify):[a-zA-Z0-9_-]+( .*)?)"
     ],
     "ask": [
-      "unsandboxed(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)"
+      "unsandboxed(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)",
+      "command(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)",
+      "command(regex:find (.* )?(-delete|-exec|-execdir|-ok|-okdir)( .*)?)"
     ]
   }
 }
