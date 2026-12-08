@@ -32,7 +32,12 @@ check_cmd() {
   if resolved="$(command -v "$cmd" 2>/dev/null)"; then
     pass "$cmd -> $resolved"
   elif [ "$required" = "optional" ]; then
-    warn "$cmd not found on PATH (optional)"
+    local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+    if { [ "$cmd" = "node" ] || [ "$cmd" = "npx" ]; } && [ -s "$nvm_dir/nvm.sh" ]; then
+      warn "$cmd not found on current PATH (optional; nvm detected at $nvm_dir — likely available in interactive shells)"
+    else
+      warn "$cmd not found on PATH (optional)"
+    fi
   else
     fail "$cmd not found on PATH (run ./bootstrap.sh)"
   fi
@@ -116,12 +121,34 @@ check_permissions_merged() {
     ' "$dst_settings"
   )"
 
-  if [ -z "$missing" ]; then
+  local obsolete
+  obsolete="$(
+    jq -r --slurpfile src "$src_json" '
+      . as $doc
+      | ["allow", "ask", "deny"][]
+      | . as $k
+      | ($doc.permissions[$k] // []) as $cur
+      | ($src[0].remove[$k] // []) as $rem
+      | $cur[]
+      | . as $item
+      | select(($rem | index($item)) != null)
+      | "\($k): \($item)"
+    ' "$dst_settings"
+  )"
+
+  if [ -z "$missing" ] && [ -z "$obsolete" ]; then
     pass "$label permissions merged in $dst_settings"
   else
-    local count
-    count="$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
-    fail "$label is missing $count permission setting(s) in $dst_settings (run ./sync.sh)"
+    if [ -n "$missing" ]; then
+      local count
+      count="$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
+      fail "$label is missing $count permission setting(s) in $dst_settings (run ./sync.sh)"
+    fi
+    if [ -n "$obsolete" ]; then
+      local obsolete_count
+      obsolete_count="$(printf '%s\n' "$obsolete" | wc -l | tr -d ' ')"
+      fail "$label still has $obsolete_count obsolete permission rule(s) in $dst_settings (run ./sync.sh)"
+    fi
   fi
 }
 

@@ -125,7 +125,17 @@ merge_permissions() {
   fi
 
   local src_policy
-  src_policy="$(jq -c '{defaultMode: (.defaultMode // null), allow: (.allow // []), ask: (.ask // []), deny: (.deny // [])}' "$src_json")"
+  src_policy="$(jq -c '{
+    defaultMode: (.defaultMode // null),
+    allow: (.allow // []),
+    ask: (.ask // []),
+    deny: (.deny // []),
+    remove: {
+      allow: (.remove.allow // []),
+      ask: (.remove.ask // []),
+      deny: (.remove.deny // [])
+    }
+  }' "$src_json")"
 
   local existed=0
   local existing_json="{}"
@@ -138,9 +148,9 @@ merge_permissions() {
     existing_json="$(cat "$dst_settings")"
   fi
 
-  local missing_count
-  missing_count="$(
-    printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
+  local change_counts
+  change_counts="$(
+    printf '%s\n' "$existing_json" | jq -r --argjson src "$src_policy" '
       . as $doc
       | (
           ["allow", "ask", "deny"]
@@ -153,16 +163,32 @@ merge_permissions() {
             )
           | add
         )
-      + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
+        + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
+      | . as $add_count
+      | (
+          ["allow", "ask", "deny"]
+          | map(
+              . as $k
+              | ($doc.permissions[$k] // []) as $cur
+              | ($src.remove[$k] // []) as $rem
+              | $cur
+              | map(. as $item | select(($rem | index($item)) != null))
+              | length
+            )
+          | add
+        )
+      | "\($add_count) \(.)"
     '
   )"
+  local missing_count remove_count
+  read -r missing_count remove_count <<< "$change_counts"
 
-  if [ "$existed" -eq 1 ] && [ "$missing_count" -eq 0 ]; then
+  if [ "$existed" -eq 1 ] && [ "$missing_count" -eq 0 ] && [ "$remove_count" -eq 0 ]; then
     return 0
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] merge $missing_count permission change(s) from $src_json into $dst_settings"
+    log "[dry-run] update $dst_settings from $src_json (add $missing_count, remove $remove_count)"
     return 0
   fi
 
@@ -178,14 +204,21 @@ merge_permissions() {
         .
       end
     | reduce ["allow", "ask", "deny"][] as $k (.;
-        if (($src[$k] // []) | length) > 0 then
-          .permissions[$k] = (
-            ((.permissions[$k] // []) + $src[$k])
-            | reduce .[] as $item ([]; if (index($item) != null) then . else . + [$item] end)
-          )
-        else
-          .
-        end
+        ($src.remove[$k] // []) as $rem
+        | ($src[$k] // []) as $add
+        | if (.permissions[$k] != null and ($rem | length) > 0) then
+            .permissions[$k] = (.permissions[$k] | map(. as $item | select(($rem | index($item)) == null)))
+          else
+            .
+          end
+        | if ($add | length) > 0 then
+            .permissions[$k] = (
+              ((.permissions[$k] // []) + $add)
+              | reduce .[] as $item ([]; if (index($item) != null) then . else . + [$item] end)
+            )
+          else
+            .
+          end
       )
   ' > "$tmp_file"
 
@@ -204,7 +237,13 @@ merge_permissions() {
   fi
 
   mv "$tmp_file" "$dst_settings"
-  log "Merged $missing_count permission rule(s) into $dst_settings"
+  if [ "$missing_count" -gt 0 ] && [ "$remove_count" -gt 0 ]; then
+    log "Merged $missing_count and removed $remove_count obsolete permission rule(s) in $dst_settings"
+  elif [ "$remove_count" -gt 0 ]; then
+    log "Removed $remove_count obsolete permission rule(s) from $dst_settings"
+  else
+    log "Merged $missing_count permission rule(s) into $dst_settings"
+  fi
 }
 
 sync_skills_into() {

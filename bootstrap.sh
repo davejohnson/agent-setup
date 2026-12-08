@@ -107,10 +107,29 @@ ensure_gh_apt_repo() {
   $sudo_cmd apt-get update
 }
 
+load_nvm_if_present() {
+  local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if ! command -v node >/dev/null 2>&1 && [ -s "$nvm_dir/nvm.sh" ]; then
+    set +eu
+    # shellcheck source=/dev/null
+    . "$nvm_dir/nvm.sh" >/dev/null 2>&1
+    set -eu
+  fi
+}
+
 install_ast_grep_linux() {
   local sudo_cmd="$1"
   if command -v ast-grep >/dev/null 2>&1; then
     return 0
+  fi
+
+  if command -v uv >/dev/null 2>&1; then
+    log "Installing ast-grep via uv (ast-grep-cli)..."
+    if uv tool install ast-grep-cli; then
+      export PATH="$HOME/.local/bin:$PATH"
+      return 0
+    fi
+    warn "uv tool install ast-grep-cli failed; trying fallback installers..."
   fi
 
   if command -v npm >/dev/null 2>&1; then
@@ -129,7 +148,7 @@ install_ast_grep_linux() {
     return 0
   fi
 
-  warn "Could not install ast-grep automatically (neither npm nor cargo is installed). Install Node/npm or Rust cargo, or download a release binary from https://github.com/ast-grep/ast-grep/releases."
+  warn "Could not install ast-grep automatically (uv, npm, and cargo all unavailable or failed). Download a release binary from https://github.com/ast-grep/ast-grep/releases."
 }
 
 install_linux() {
@@ -137,6 +156,11 @@ install_linux() {
     echo "Error: unsupported Linux distribution (apt-get not found). Install rg, ast-grep, gh, jq, uv, and node manually, then run ./sync.sh." >&2
     exit 1
   fi
+
+  if [ -d "$HOME/.local/bin" ]; then
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+  load_nvm_if_present
 
   local sudo_cmd=""
   if [ "$(id -u)" -ne 0 ]; then
@@ -178,16 +202,16 @@ install_linux() {
     export PATH="$HOME/.local/bin:$PATH"
   fi
 
-  # Ensure uv and uvx are discoverable in non-login shells and MCP host processes
+  install_ast_grep_linux "$sudo_cmd"
+
+  # Ensure user-local tools are discoverable in non-login shells and MCP host processes
   local bin_name
-  for bin_name in uv uvx; do
+  for bin_name in uv uvx ast-grep; do
     if [ -x "$HOME/.local/bin/$bin_name" ] && [ ! -e "/usr/local/bin/$bin_name" ]; then
       log "Symlinking $HOME/.local/bin/$bin_name -> /usr/local/bin/$bin_name"
       $sudo_cmd ln -sf "$HOME/.local/bin/$bin_name" "/usr/local/bin/$bin_name"
     fi
   done
-
-  install_ast_grep_linux "$sudo_cmd"
 }
 
 OS="$(uname -s)"

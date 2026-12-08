@@ -10,15 +10,6 @@
     "command(gh issue list)",
     "command(gh run view)",
     "command(gh run list)",
-    "unsandboxed(gh pr view)",
-    "unsandboxed(gh pr list)",
-    "unsandboxed(gh pr checks)",
-    "unsandboxed(gh pr diff)",
-    "unsandboxed(gh pr status)",
-    "unsandboxed(gh issue view)",
-    "unsandboxed(gh issue list)",
-    "unsandboxed(gh run view)",
-    "unsandboxed(gh run list)",
     "command(git status)",
     "command(git diff)",
     "command(git log)",
@@ -38,19 +29,34 @@
     "command(git fetch)",
     "command(git pull)",
     "command(git push)",
-    "command(git clone)",
-    "unsandboxed(git fetch)",
-    "unsandboxed(git pull)",
-    "unsandboxed(git push)",
-    "unsandboxed(git clone)"
+    "command(git clone)"
   ],
   "ask": [
     "command(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)",
-    "unsandboxed(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)",
     "command(git branch -D)",
     "command(git stash drop)",
     "command(git stash clear)",
     "command(git reset --hard)",
     "command(git clean)"
-  ]
+  ],
+  "remove": {
+    "allow": [
+      "unsandboxed(gh pr view)",
+      "unsandboxed(gh pr list)",
+      "unsandboxed(gh pr checks)",
+      "unsandboxed(gh pr diff)",
+      "unsandboxed(gh pr status)",
+      "unsandboxed(gh issue view)",
+      "unsandboxed(gh issue list)",
+      "unsandboxed(gh run view)",
+      "unsandboxed(gh run list)",
+      "unsandboxed(git fetch)",
+      "unsandboxed(git pull)",
+      "unsandboxed(git push)",
+      "unsandboxed(git clone)"
+    ],
+    "ask": [
+      "unsandboxed(regex:git push (.* )?(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--mirror|--delete|\\+[^ ]+)( .*)?)"
+    ]
+  }
 }

@@ -45,7 +45,7 @@ agent-setup/
 | Tool | Purpose | macOS (Homebrew) | Debian/Ubuntu Linux (Spark) |
 | --- | --- | --- | --- |
 | `rg` (ripgrep) | Fast, low-token text search | `brew install ripgrep` | `apt-get install ripgrep` |
-| `ast-grep` | Structural AST code lookups | `brew install ast-grep` | `npm install -g @ast-grep/cli` (or `cargo`) |
+| `ast-grep` | Structural AST code lookups | `brew install ast-grep` | `uv tool install ast-grep-cli` + `/usr/local/bin/ast-grep` symlink (or `npm`/`cargo`) |
 | `gh` | Standalone GitHub queries | `brew install gh` | `apt-get install gh` (adds GitHub apt repo if needed) |
 | `jq` | Idempotent JSON permission merging | `brew install jq` | `apt-get install jq` |
 | `uv` / `uvx` | Runs `mcp-server-fetch` in an isolated env | `brew install uv` | Official installer + `/usr/local/bin/uvx` symlink |
