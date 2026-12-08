@@ -1,4 +1,5 @@
 {
+  "defaultMode": "acceptEdits",
   "allow": [
     "WebSearch",
     "WebFetch",

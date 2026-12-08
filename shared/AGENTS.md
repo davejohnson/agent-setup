@@ -48,6 +48,15 @@ Report completion, failure, or a decision I need to make.
   and `--limit` flags instead. If large output needs filtering, write it to a scratch
   file and inspect it locally.
 
+## Shared agent setup
+
+- Global agent rules, guidance, skills, MCP configs, and portable permission
+  policies live in `~/projects/agent-setup` (`davejohnson/agent-setup`).
+- Whenever you change any of that global setup, edit the source files in
+  `~/projects/agent-setup` rather than only local tool configs, run `./sync.sh`
+  and `./doctor.sh`, and commit and push the change to GitHub so other machines
+  can pull it. Never commit secrets or machine-local settings.
+
 ## Engineering
 
 - For bugs, read `~/.agents/guidance/bug-fixes.md` before runtime edits. Challenge

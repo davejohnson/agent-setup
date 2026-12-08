@@ -125,7 +125,7 @@ merge_permissions() {
   fi
 
   local src_policy
-  src_policy="$(jq -c '{allow: (.allow // []), ask: (.ask // []), deny: (.deny // [])}' "$src_json")"
+  src_policy="$(jq -c '{defaultMode: (.defaultMode // null), allow: (.allow // []), ask: (.ask // []), deny: (.deny // [])}' "$src_json")"
 
   local existed=0
   local existing_json="{}"
@@ -142,15 +142,18 @@ merge_permissions() {
   missing_count="$(
     printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
       . as $doc
-      | ["allow", "ask", "deny"]
-      | map(
-          . as $k
-          | ($doc.permissions[$k] // []) as $cur
-          | ($src[$k] // [])
-          | map(. as $item | select(($cur | index($item)) == null))
-          | length
+      | (
+          ["allow", "ask", "deny"]
+          | map(
+              . as $k
+              | ($doc.permissions[$k] // []) as $cur
+              | ($src[$k] // [])
+              | map(. as $item | select(($cur | index($item)) == null))
+              | length
+            )
+          | add
         )
-      | add
+      + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
     '
   )"
 
@@ -159,7 +162,7 @@ merge_permissions() {
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] merge $missing_count permission rule(s) from $src_json into $dst_settings"
+    log "[dry-run] merge $missing_count permission change(s) from $src_json into $dst_settings"
     return 0
   fi
 
@@ -169,6 +172,11 @@ merge_permissions() {
 
   printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
     .permissions = (.permissions // {})
+    | if ($src.defaultMode != null and (.permissions.defaultMode == null or .permissions.defaultMode == "default")) then
+        .permissions.defaultMode = $src.defaultMode
+      else
+        .
+      end
     | reduce ["allow", "ask", "deny"][] as $k (.;
         if (($src[$k] // []) | length) > 0 then
           .permissions[$k] = (
