@@ -14,8 +14,9 @@ project="$sandbox/project"
 mkdir -p "$stubs" "$sandbox/home" "$project"
 
 # A stand-in agent. STUB_<NAME>_MODE picks its behavior: ok (default),
-# noverdict, fail or sleep. Codex writes its answer to the -o file; the others
-# print it.
+# noverdict, midverdict, fail, sleep or stubborn (ignores a polite stop).
+# Codex writes its answer to the -o file; the others print it. Each call's
+# arguments are appended to $STUB_ARGS_LOG.
 write_stub() {
   cat > "$stubs/$1" <<'EOF'
 #!/usr/bin/env bash
@@ -23,6 +24,11 @@ name="$(basename "$0")"
 upper="$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')"
 mode_var="STUB_${upper}_MODE"
 mode="${!mode_var:-ok}"
+printf '%s: %s\n' "$name" "$*" >> "$STUB_ARGS_LOG"
+if [ "$name" = "codex" ] && [ "${1:-}" = "mcp" ]; then
+  printf '%s\n' "${STUB_CODEX_MCP_JSON:-[]}"
+  exit 0
+fi
 out=""
 previous=""
 for argument in "$@"; do
@@ -33,15 +39,40 @@ done
 case "$mode" in
   fail) echo "stub failure" >&2; exit 3 ;;
   sleep) sleep 30 ;;
+  stubborn) trap '' TERM; while :; do sleep 1; done ;;
 esac
 body="Finding from $name."
-[ "$mode" = "noverdict" ] || body="$body
-VERDICT: approve"
+case "$mode" in
+  noverdict) ;;
+  midverdict) body="$body
+I cannot say VERDICT: approve until I see more." ;;
+  *) body="$body
+VERDICT: approve" ;;
+esac
 if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
 EOF
   chmod +x "$stubs/$1"
 }
 for agent in claude codex agy; do write_stub "$agent"; done
+
+# A stand-in gh: reports $STUB_GH_HEAD as the pull request's head, returns a
+# fixed diff, and saves each posted comment under $STUB_GH_COMMENTS.
+cat > "$stubs/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s\n' "$STUB_GH_HEAD" ;;
+  "pr diff") printf 'diff --git a/file.txt b/file.txt\n+change\n' ;;
+  "pr comment")
+    [ -z "${STUB_GH_COMMENT_FAIL:-}" ] || exit 1
+    shift 3
+    [ "$1" = "--body-file" ] || exit 2
+    mkdir -p "$STUB_GH_COMMENTS"
+    cp "$2" "$STUB_GH_COMMENTS/$(basename "$2")"
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$stubs/gh"
 
 git -C "$project" init -q
 git -C "$project" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m base
@@ -57,7 +88,9 @@ status=0
 # Runs the script in the test project with only the stand-ins on PATH.
 run() {
   output="$(cd "$project" && env -u CROSS_REVIEW_ACTIVE HOME="$sandbox/home" \
-    PATH="$stubs:/usr/bin:/bin" "$@" 2>&1)"
+    PATH="$stubs:/usr/bin:/bin" STUB_ARGS_LOG="$sandbox/args.log" \
+    STUB_GH_HEAD="$(git -C "$project" rev-parse HEAD)" \
+    STUB_GH_COMMENTS="$sandbox/comments" "$@" 2>&1)"
   status=$?
 }
 
@@ -88,6 +121,19 @@ check "a failing reviewer makes the run fail" '[ "$status" -ne 0 ] && has "no re
 run env STUB_AGY_MODE=noverdict "$SCRIPT" --self claude
 check "a reply without a verdict is not a review" '[ "$status" -ne 0 ] && has "incomplete: agy"'
 
+run env STUB_AGY_MODE=midverdict "$SCRIPT" --self claude
+check "a verdict mentioned mid-reply is not a verdict" '[ "$status" -ne 0 ] && has "incomplete: agy"'
+
+: > "$sandbox/args.log"
+run env STUB_CODEX_MCP_JSON='[{"name":"deploy-tool"},{"name":"fetch"}]' "$SCRIPT" --reviewer codex
+check "Codex reviews with every MCP server switched off" \
+  '[ "$status" -eq 0 ] && grep -q "mcp_servers.deploy-tool.enabled=false.*mcp_servers.fetch.enabled=false" "$sandbox/args.log" && grep -q "codex: exec -s read-only" "$sandbox/args.log"'
+
+: > "$sandbox/args.log"
+run "$SCRIPT" --reviewer claude --reviewer agy
+check "Claude gets only reading tools and agy runs in plan mode" \
+  '[ "$status" -eq 0 ] && grep -q "^claude: -p " "$sandbox/args.log" && grep -q -- "--tools Read,Grep,Glob --strict-mcp-config" "$sandbox/args.log" && grep -q "^agy: --mode plan" "$sandbox/args.log"'
+
 mv "$stubs/agy" "$sandbox/agy.off"
 run "$SCRIPT" --self claude
 check "a missing reviewer makes the run fail" '[ "$status" -ne 0 ] && has "skipped: agy" && has "Finding from codex."'
@@ -101,6 +147,11 @@ run env STUB_CODEX_MODE=sleep CROSS_REVIEW_TIMEOUT=2 "$SCRIPT" --reviewer codex
 elapsed=$(( $(date +%s) - started_at ))
 check "a stalled reviewer is stopped at the time limit" '[ "$status" -ne 0 ] && [ "$elapsed" -lt 20 ]'
 
+started_at=$(date +%s)
+run env STUB_AGY_MODE=stubborn CROSS_REVIEW_TIMEOUT=2 "$SCRIPT" --reviewer agy
+elapsed=$(( $(date +%s) - started_at ))
+check "a reviewer that ignores a polite stop is still stopped" '[ "$status" -ne 0 ] && [ "$elapsed" -lt 20 ]'
+
 mkdir -p "$project/.cross-review"
 printf 'mine\n' > "$project/.cross-review/keep.txt"
 run "$SCRIPT" --self claude
@@ -113,6 +164,34 @@ check "the working tree stays clean" '[ -z "$output" ]'
 
 run "$SCRIPT" --self claude --post
 check "--post needs a pull request" '[ "$status" -ne 0 ] && has "--post needs --pr"'
+
+exclude_file="$project/.git/info/exclude"
+printf '*.local' > "$exclude_file"
+run "$SCRIPT" --self claude
+check "the Git exclude file keeps its existing rule" \
+  '[ "$status" -eq 0 ] && grep -qxF "*.local" "$exclude_file" && grep -qxF "/.cross-review/" "$exclude_file"'
+
+head_commit="$(git -C "$project" rev-parse HEAD)"
+rm -rf "$sandbox/comments"
+run "$SCRIPT" --self claude --pr 7 --post
+check "reviews are posted to the pull request with reviewer and commit" \
+  '[ "$status" -eq 0 ] && [ "$(ls "$sandbox/comments" | wc -l)" -eq 2 ] && grep -q "Peer review by codex" "$sandbox/comments/codex.comment.md" && grep -q "$head_commit" "$sandbox/comments/agy.comment.md"'
+
+rm -rf "$sandbox/comments"
+run env STUB_AGY_MODE=noverdict "$SCRIPT" --self claude --pr 7 --post
+check "an incomplete review is never posted" \
+  '[ "$status" -ne 0 ] && [ -f "$sandbox/comments/codex.comment.md" ] && [ ! -f "$sandbox/comments/agy.comment.md" ]'
+
+run env STUB_GH_COMMENT_FAIL=1 "$SCRIPT" --reviewer codex --pr 7 --post
+check "a failed post makes the run fail" '[ "$status" -ne 0 ] && has "could not post"'
+
+run env STUB_GH_HEAD=0000000000000000000000000000000000000000 "$SCRIPT" --self claude --pr 7
+check "a pull request that is not checked out is refused" '[ "$status" -ne 0 ] && has "check out pull request #7 first"'
+
+printf 'stray\n' > "$project/stray.txt"
+run "$SCRIPT" --self claude --pr 7
+check "a pull request review needs a clean working tree" '[ "$status" -ne 0 ] && has "uncommitted or untracked"'
+rm "$project/stray.txt"
 
 git -C "$project" update-ref refs/remotes/origin/main HEAD
 run "$SCRIPT" --self claude

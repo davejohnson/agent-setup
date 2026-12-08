@@ -130,8 +130,12 @@ cd "$root"
 # without extra permissions, and are hidden from git status.
 exclude_file="$(git rev-parse --git-path info/exclude)"
 mkdir -p "$(dirname "$exclude_file")"
-if ! grep -qxF '.cross-review/' "$exclude_file" 2>/dev/null; then
-  printf '.cross-review/\n' >> "$exclude_file"
+if ! grep -qxF '/.cross-review/' "$exclude_file" 2>/dev/null; then
+  # Start on a new line even when the file does not end with one.
+  if [ -s "$exclude_file" ] && [ -n "$(tail -c 1 "$exclude_file")" ]; then
+    printf '\n' >> "$exclude_file"
+  fi
+  printf '/.cross-review/\n' >> "$exclude_file"
 fi
 mkdir -p "$root/.cross-review"
 # One directory per run, so overlapping runs and anything else kept in
@@ -143,9 +147,7 @@ reviewer_pids=""
 cleanup() {
   local pid
   for pid in $reviewer_pids; do
-    # Each reviewer runs under a subshell; stop its children, then it.
-    pkill -TERM -P "$pid" 2>/dev/null || true
-    kill "$pid" 2>/dev/null || true
+    stop_tree "$pid"
   done
   rm -rf "$work"
   rmdir "$root/.cross-review" 2>/dev/null || true
@@ -164,13 +166,13 @@ if [ -n "$pr" ]; then
   # The comment names the reviewed commit, so the diff must belong to it.
   [ "$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" = "$pr_head" ] \
     || die "pull request #$pr changed while its diff was being read; run again"
+  # Reviewers read the files on disk for context, so those must be exactly
+  # the pull request's content or a verdict could rest on code that is not in it.
+  [ "$pr_head" = "$head_sha" ] \
+    || die "check out pull request #$pr first: it is at $pr_head but this working tree is at $head_sha"
+  [ -z "$(git status --porcelain)" ] \
+    || die "this working tree has uncommitted or untracked files that are not in pull request #$pr; commit, stash or remove them first"
   scope="pull request #$pr at commit $pr_head"
-  if [ "$pr_head" != "$head_sha" ]; then
-    context_note="The working tree is NOT checked out at the pull request's head, so files on disk may differ from the change. Trust the diff over the files on disk."
-  elif [ -n "$(git status --porcelain)" ]; then
-    context_note="The working tree has uncommitted changes that are NOT part of the pull request, so files on disk may differ from the change. Trust the diff over the files on disk."
-  fi
-  head_sha="$pr_head"
 else
   if [ -z "$base" ]; then
     base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
@@ -220,10 +222,25 @@ case "$timeout_seconds" in
   *[!0-9]*|"") die "CROSS_REVIEW_TIMEOUT must be a number of seconds" ;;
 esac
 timeout_bin="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+kill_grace_seconds=5
+
+# Stops a process and everything it started, insisting if it ignores the
+# first request.
+stop_tree() {
+  local pid="$1" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    stop_tree "$child"
+  done
+  kill -TERM "$pid" 2>/dev/null || return 0
+  (
+    sleep "$kill_grace_seconds"
+    kill -KILL "$pid" 2>/dev/null
+  ) > /dev/null 2>&1 &
+}
 
 with_timeout() {
   if [ -n "$timeout_bin" ]; then
-    "$timeout_bin" "$timeout_seconds" "$@"
+    "$timeout_bin" -k "$kill_grace_seconds" "$timeout_seconds" "$@"
     return
   fi
   # No timeout program (stock macOS): watch the command ourselves.
@@ -231,10 +248,11 @@ with_timeout() {
   "$@" &
   command_pid=$!
   (
-    trap 'kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+    sleep_pid=""
+    trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null; exit 0' TERM
     sleep "$timeout_seconds" &
     sleep_pid=$!
-    wait "$sleep_pid" && kill "$command_pid" 2>/dev/null
+    wait "$sleep_pid" && stop_tree "$command_pid"
   ) > /dev/null 2>&1 &
   watcher_pid=$!
   wait "$command_pid" || status=$?
@@ -252,8 +270,26 @@ run_reviewer() {
         > "$out" 2> "$log" < /dev/null
       ;;
     codex)
-      with_timeout "$bin" exec -s read-only --ephemeral --color never -o "$out" "$prompt" \
-        > "$log" 2>&1 < /dev/null
+      # The sandbox stops file writes, but not what an MCP server can do, so
+      # every configured server is switched off for this run.
+      local server servers
+      local -a overrides=()
+      if ! servers="$("$bin" mcp list --json 2>> "$log" | jq -r '.[].name' 2>> "$log")"; then
+        printf 'could not list Codex MCP servers to switch them off\n' >> "$log"
+        return 1
+      fi
+      for server in $servers; do
+        case "$server" in
+          *[!A-Za-z0-9_-]*)
+            printf 'cannot switch off Codex MCP server with an unusual name: %s\n' "$server" >> "$log"
+            return 1
+            ;;
+        esac
+        overrides+=(-c "mcp_servers.$server.enabled=false")
+      done
+      with_timeout "$bin" exec -s read-only --ephemeral --color never \
+        ${overrides[@]+"${overrides[@]}"} -o "$out" "$prompt" \
+        >> "$log" 2>&1 < /dev/null
       ;;
     agy)
       # agy's -p takes the prompt as its value, so it must come last.
@@ -295,7 +331,11 @@ for reviewer in $started; do
   fi
   cat "$work/$reviewer.md"
   printf '\n'
-  if ! grep -Eq 'VERDICT: (approve|changes-requested)' "$work/$reviewer.md"; then
+  # The last non-blank line must be the verdict itself; mentioning one
+  # mid-reply does not count. Markdown emphasis around it is tolerated.
+  last_line="$(grep -v '^[[:space:]]*$' "$work/$reviewer.md" | tail -n 1 | tr -d '*_`' \
+    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [ "$last_line" != "VERDICT: approve" ] && [ "$last_line" != "VERDICT: changes-requested" ]; then
     failed="$failed $reviewer"
     printf '(incomplete: %s gave no verdict, so this is not a finished review)\n' "$reviewer"
     continue
