@@ -113,34 +113,62 @@ if [ -z "$reviewers" ]; then
     [ "$candidate" = "$self" ] || reviewers="$reviewers $candidate"
   done
 fi
+unique_reviewers=""
 for reviewer in $reviewers; do
   is_agent "$reviewer" || die "unknown reviewer: $reviewer"
+  case " $unique_reviewers " in
+    *" $reviewer "*) ;;
+    *) unique_reviewers="$unique_reviewers $reviewer" ;;
+  esac
 done
+reviewers="$unique_reviewers"
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run this from inside a Git repository"
 cd "$root"
 
 # Scratch files live inside the worktree so every reviewer can read them
 # without extra permissions, and are hidden from git status.
-work="$root/.cross-review"
 exclude_file="$(git rev-parse --git-path info/exclude)"
 mkdir -p "$(dirname "$exclude_file")"
 if ! grep -qxF '.cross-review/' "$exclude_file" 2>/dev/null; then
   printf '.cross-review/\n' >> "$exclude_file"
 fi
-rm -rf "$work"
-mkdir -p "$work"
-trap 'rm -rf "$work"' EXIT
+mkdir -p "$root/.cross-review"
+# One directory per run, so overlapping runs and anything else kept in
+# .cross-review are left alone.
+work="$(mktemp -d "$root/.cross-review/run.XXXXXX")"
+work_rel=".cross-review/$(basename "$work")"
+
+reviewer_pids=""
+cleanup() {
+  local pid
+  for pid in $reviewer_pids; do
+    # Each reviewer runs under a subshell; stop its children, then it.
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  done
+  rm -rf "$work"
+  rmdir "$root/.cross-review" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 head_sha="$(git rev-parse HEAD)"
 context_note=""
 if [ -n "$pr" ]; then
   command -v gh >/dev/null 2>&1 || die "gh is required for --pr"
+  pr_head="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" \
+    || die "could not read pull request #$pr"
   gh pr diff "$pr" > "$work/diff.patch" || die "could not read the diff of pull request #$pr"
-  pr_head="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+  # The comment names the reviewed commit, so the diff must belong to it.
+  [ "$(gh pr view "$pr" --json headRefOid --jq .headRefOid)" = "$pr_head" ] \
+    || die "pull request #$pr changed while its diff was being read; run again"
   scope="pull request #$pr at commit $pr_head"
   if [ "$pr_head" != "$head_sha" ]; then
     context_note="The working tree is NOT checked out at the pull request's head, so files on disk may differ from the change. Trust the diff over the files on disk."
+  elif [ -n "$(git status --porcelain)" ]; then
+    context_note="The working tree has uncommitted changes that are NOT part of the pull request, so files on disk may differ from the change. Trust the diff over the files on disk."
   fi
   head_sha="$pr_head"
 else
@@ -162,12 +190,15 @@ fi
 cat > "$work/prompt.txt" <<EOF
 You are a peer reviewer for another engineer's change. Review: $scope.
 
-The diff is in the file .cross-review/diff.patch in this directory. Read it
+The diff is in the file $work_rel/diff.patch in this directory. Read it
 first, then read the surrounding code as needed to judge it.
 $context_note
 
 Rules:
 - This is read-only. Do not edit, create, delete, stage or commit anything.
+- Use only your file reading and searching tools. Do not run shell commands:
+  nobody is present to approve one, and a refused command can end the review
+  with no output.
 - Do not ask any other agent or tool for a review.
 - Look for real defects: wrong behavior, broken edge cases, security or data
   loss risks, missing or misleading tests, and broken project rules. Skip
@@ -193,9 +224,22 @@ timeout_bin="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null
 with_timeout() {
   if [ -n "$timeout_bin" ]; then
     "$timeout_bin" "$timeout_seconds" "$@"
-  else
-    "$@"
+    return
   fi
+  # No timeout program (stock macOS): watch the command ourselves.
+  local command_pid watcher_pid status=0
+  "$@" &
+  command_pid=$!
+  (
+    trap 'kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+    sleep "$timeout_seconds" &
+    sleep_pid=$!
+    wait "$sleep_pid" && kill "$command_pid" 2>/dev/null
+  ) > /dev/null 2>&1 &
+  watcher_pid=$!
+  wait "$command_pid" || status=$?
+  kill "$watcher_pid" 2>/dev/null || true
+  return "$status"
 }
 
 run_reviewer() {
@@ -203,7 +247,8 @@ run_reviewer() {
   local out="$work/$name.md" log="$work/$name.log"
   case "$name" in
     claude)
-      with_timeout "$bin" -p "$prompt" --disallowedTools "Edit,Write,NotebookEdit" \
+      # Only file reading tools, and none of the user's MCP servers.
+      with_timeout "$bin" -p "$prompt" --tools "Read,Grep,Glob" --strict-mcp-config \
         > "$out" 2> "$log" < /dev/null
       ;;
     codex)
@@ -226,6 +271,7 @@ for reviewer in $reviewers; do
   if bin="$(find_bin "$reviewer")"; then
     run_reviewer "$reviewer" "$bin" &
     printf '%s\n' "$!" > "$work/$reviewer.pid"
+    reviewer_pids="$reviewer_pids $!"
     started="$started $reviewer"
   else
     skipped="$skipped $reviewer"
@@ -249,6 +295,11 @@ for reviewer in $started; do
   fi
   cat "$work/$reviewer.md"
   printf '\n'
+  if ! grep -Eq 'VERDICT: (approve|changes-requested)' "$work/$reviewer.md"; then
+    failed="$failed $reviewer"
+    printf '(incomplete: %s gave no verdict, so this is not a finished review)\n' "$reviewer"
+    continue
+  fi
   if [ "$post" -eq 1 ]; then
     {
       printf '### Peer review by %s\n\n' "$reviewer"
@@ -268,7 +319,7 @@ for reviewer in $skipped; do
   printf '\n===== Peer review by %s =====\n(skipped: %s is not installed here)\n' "$reviewer" "$reviewer"
 done
 
-if [ -n "$failed" ]; then
-  printf '\npeer-review: no usable review from:%s\n' "$failed" >&2
+if [ -n "$failed" ] || [ -n "$skipped" ]; then
+  printf '\npeer-review: no usable review from:%s%s\n' "$failed" "$skipped" >&2
   exit 1
 fi
