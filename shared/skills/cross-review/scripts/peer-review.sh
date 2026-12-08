@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# Ask the other agent CLIs (claude, codex, agy) for a read-only review of the
+# current change, and optionally post each review to the pull request.
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  peer-review.sh --self <claude|codex|agy> [--pr <number> [--post]] [--base <ref>]
+  peer-review.sh --reviewer <name> [--reviewer <name>...] [--pr <number> [--post]] [--base <ref>]
+
+  --self <name>      The agent asking. Every other installed agent reviews.
+  --reviewer <name>  Ask only this agent. Repeatable. Overrides --self.
+  --pr <number>      Review this pull request's diff instead of local changes.
+  --post             With --pr: post each review as a pull request comment.
+  --base <ref>       Local mode: compare against this ref (default: the
+                     remote's default branch).
+
+Run it from inside the repository. Without --pr it reviews everything on the
+current branch since it left the base, including uncommitted changes.
+
+Reviewers run headless and read-only, in parallel. Their reviews are printed
+to stdout. A reviewer cannot itself request reviews.
+
+Environment:
+  CROSS_REVIEW_TIMEOUT  Seconds allowed per reviewer (default 1200).
+EOF
+}
+
+die() {
+  printf 'peer-review: %s\n' "$*" >&2
+  exit 1
+}
+
+is_agent() {
+  case "$1" in
+    claude|codex|agy) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+find_bin() {
+  local found
+  found="$(command -v "$1" 2>/dev/null || true)"
+  if [ -z "$found" ] && [ -x "$HOME/.local/bin/$1" ]; then
+    found="$HOME/.local/bin/$1"
+  fi
+  [ -n "$found" ] || return 1
+  printf '%s\n' "$found"
+}
+
+if [ -n "${CROSS_REVIEW_ACTIVE:-}" ]; then
+  die "this agent is already acting as a peer reviewer; reviewers must not request reviews"
+fi
+
+self=""
+reviewers=""
+pr=""
+base=""
+post=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --self)
+      [ $# -ge 2 ] || die "--self needs a name"
+      self="$2"
+      shift 2
+      ;;
+    --reviewer)
+      [ $# -ge 2 ] || die "--reviewer needs a name"
+      reviewers="$reviewers $2"
+      shift 2
+      ;;
+    --pr)
+      [ $# -ge 2 ] || die "--pr needs a number"
+      pr="$2"
+      shift 2
+      ;;
+    --base)
+      [ $# -ge 2 ] || die "--base needs a ref"
+      base="$2"
+      shift 2
+      ;;
+    --post)
+      post=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1 (see --help)"
+      ;;
+  esac
+done
+
+if [ -n "$pr" ]; then
+  case "$pr" in
+    *[!0-9]*|"") die "--pr must be a pull request number" ;;
+  esac
+  [ -z "$base" ] || die "--base only applies without --pr"
+fi
+if [ "$post" -eq 1 ] && [ -z "$pr" ]; then
+  die "--post needs --pr"
+fi
+
+if [ -z "$reviewers" ]; then
+  [ -n "$self" ] || die "say who is asking with --self, or name reviewers with --reviewer"
+  is_agent "$self" || die "--self must be claude, codex or agy"
+  for candidate in claude codex agy; do
+    [ "$candidate" = "$self" ] || reviewers="$reviewers $candidate"
+  done
+fi
+for reviewer in $reviewers; do
+  is_agent "$reviewer" || die "unknown reviewer: $reviewer"
+done
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run this from inside a Git repository"
+cd "$root"
+
+# Scratch files live inside the worktree so every reviewer can read them
+# without extra permissions, and are hidden from git status.
+work="$root/.cross-review"
+exclude_file="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude_file")"
+if ! grep -qxF '.cross-review/' "$exclude_file" 2>/dev/null; then
+  printf '.cross-review/\n' >> "$exclude_file"
+fi
+rm -rf "$work"
+mkdir -p "$work"
+trap 'rm -rf "$work"' EXIT
+
+head_sha="$(git rev-parse HEAD)"
+context_note=""
+if [ -n "$pr" ]; then
+  command -v gh >/dev/null 2>&1 || die "gh is required for --pr"
+  gh pr diff "$pr" > "$work/diff.patch" || die "could not read the diff of pull request #$pr"
+  pr_head="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+  scope="pull request #$pr at commit $pr_head"
+  if [ "$pr_head" != "$head_sha" ]; then
+    context_note="The working tree is NOT checked out at the pull request's head, so files on disk may differ from the change. Trust the diff over the files on disk."
+  fi
+  head_sha="$pr_head"
+else
+  if [ -z "$base" ]; then
+    base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    [ -n "$base" ] || base="origin/main"
+  fi
+  merge_base="$(git merge-base "$base" HEAD 2>/dev/null)" || die "cannot find a common ancestor with $base"
+  git diff "$merge_base" > "$work/diff.patch"
+  scope="local changes on $(git rev-parse --abbrev-ref HEAD) since $base, including uncommitted edits"
+  untracked="$(git ls-files --others --exclude-standard)"
+  if [ -n "$untracked" ]; then
+    context_note="These new files are not in the diff because they are untracked; read them directly:
+$untracked"
+  fi
+fi
+[ -s "$work/diff.patch" ] || [ -n "${untracked:-}" ] || die "there is nothing to review"
+
+cat > "$work/prompt.txt" <<EOF
+You are a peer reviewer for another engineer's change. Review: $scope.
+
+The diff is in the file .cross-review/diff.patch in this directory. Read it
+first, then read the surrounding code as needed to judge it.
+$context_note
+
+Rules:
+- This is read-only. Do not edit, create, delete, stage or commit anything.
+- Do not ask any other agent or tool for a review.
+- Look for real defects: wrong behavior, broken edge cases, security or data
+  loss risks, missing or misleading tests, and broken project rules. Skip
+  style preferences.
+- Check a suspicion against the code before reporting it.
+
+Reply in Markdown, under 500 words:
+1. Findings, most severe first. For each: file and line, what goes wrong and
+   the concrete situation that triggers it, and whether you confirmed it in
+   the code or only suspect it.
+2. If there are no findings, say "No blocking findings" and name what you
+   checked.
+3. End with exactly one line: "VERDICT: approve" or "VERDICT: changes-requested".
+EOF
+prompt="$(cat "$work/prompt.txt")"
+
+timeout_seconds="${CROSS_REVIEW_TIMEOUT:-1200}"
+case "$timeout_seconds" in
+  *[!0-9]*|"") die "CROSS_REVIEW_TIMEOUT must be a number of seconds" ;;
+esac
+timeout_bin="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+
+with_timeout() {
+  if [ -n "$timeout_bin" ]; then
+    "$timeout_bin" "$timeout_seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+run_reviewer() {
+  local name="$1" bin="$2"
+  local out="$work/$name.md" log="$work/$name.log"
+  case "$name" in
+    claude)
+      with_timeout "$bin" -p "$prompt" --disallowedTools "Edit,Write,NotebookEdit" \
+        > "$out" 2> "$log" < /dev/null
+      ;;
+    codex)
+      with_timeout "$bin" exec -s read-only --ephemeral --color never -o "$out" "$prompt" \
+        > "$log" 2>&1 < /dev/null
+      ;;
+    agy)
+      # agy's -p takes the prompt as its value, so it must come last.
+      with_timeout "$bin" --mode plan --print-timeout "${timeout_seconds}s" -p "$prompt" \
+        > "$out" 2> "$log" < /dev/null
+      ;;
+  esac
+}
+
+export CROSS_REVIEW_ACTIVE=1
+
+started=""
+skipped=""
+for reviewer in $reviewers; do
+  if bin="$(find_bin "$reviewer")"; then
+    run_reviewer "$reviewer" "$bin" &
+    printf '%s\n' "$!" > "$work/$reviewer.pid"
+    started="$started $reviewer"
+  else
+    skipped="$skipped $reviewer"
+  fi
+done
+[ -n "$started" ] || die "none of the requested reviewers are installed:$skipped"
+
+printf 'Reviewing %s\n' "$scope" >&2
+printf 'Waiting for:%s\n' "$started" >&2
+
+failed=""
+for reviewer in $started; do
+  status=0
+  wait "$(cat "$work/$reviewer.pid")" || status=$?
+  printf '\n===== Peer review by %s =====\n' "$reviewer"
+  if [ "$status" -ne 0 ] || [ ! -s "$work/$reviewer.md" ]; then
+    failed="$failed $reviewer"
+    printf '(no review: %s exited with status %s)\n' "$reviewer" "$status"
+    tail -n 5 "$work/$reviewer.log" 2>/dev/null | sed 's/^/  /' || true
+    continue
+  fi
+  cat "$work/$reviewer.md"
+  printf '\n'
+  if [ "$post" -eq 1 ]; then
+    {
+      printf '### Peer review by %s\n\n' "$reviewer"
+      printf 'Reviewed commit `%s`. Automated read-only review requested through the cross-review skill.\n\n' "$head_sha"
+      cat "$work/$reviewer.md"
+    } > "$work/$reviewer.comment.md"
+    if gh pr comment "$pr" --body-file "$work/$reviewer.comment.md" >/dev/null; then
+      printf '(posted to pull request #%s)\n' "$pr"
+    else
+      failed="$failed $reviewer"
+      printf '(could not post to pull request #%s)\n' "$pr"
+    fi
+  fi
+done
+
+for reviewer in $skipped; do
+  printf '\n===== Peer review by %s =====\n(skipped: %s is not installed here)\n' "$reviewer" "$reviewer"
+done
+
+if [ -n "$failed" ]; then
+  printf '\npeer-review: no usable review from:%s\n' "$failed" >&2
+  exit 1
+fi
