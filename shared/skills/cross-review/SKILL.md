@@ -16,10 +16,32 @@ see exactly the files you see.
 `<you>` is the CLI you are running in: `claude`, `codex` or `agy`. The other
 two review. Use `--reviewer <name>` instead to ask only one.
 
-Each reviewer uses its CLI's default model unless told otherwise. When the
-user names a model for a reviewer, pass it with `--model <name>=<model>`, for
-example `--model codex=gpt-6.1-sol --model agy=gemini-4-neon-high`. Do not
-choose a different model on your own.
+## Choose the level
+
+Pass `--level light`, `standard` or `deep`. The level decides which model each
+reviewer uses. Judge it from the change, not from how confident you feel:
+
+- **light:** wording, comments, documentation, or a small mechanical edit with
+  no change in behavior.
+- **standard:** ordinary features and fixes. Use this when unsure.
+- **deep:** anything where a mistake is costly or hard to see: sign-in and
+  permissions, money, secrets, data migrations or deletion, retries and
+  concurrent updates, deployment and infrastructure, or a change that is large
+  or spread across many parts.
+
+The command may raise your level, and says why, when the change is large or
+touches a path the repository lists in `.cross-review-sensitive`. It never
+lowers it. If the user names a level, use theirs.
+
+## Models
+
+Do not answer questions about which models exist from memory; the lists change
+often. Run `peer-review.sh --list-models` to see what each CLI offers now. The
+models behind each level are in `tiers.conf` next to this file, and
+`peer-review.sh --check-models` reports entries that are no longer offered.
+
+When the user names a model for a reviewer, pass it with
+`--model <name>=<model>`; it overrides the level for that reviewer.
 
 ## Choose the scope
 

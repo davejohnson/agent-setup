@@ -16,10 +16,18 @@ Usage:
   --post             With --pr: post each review as a pull request comment.
   --base <ref>       Local mode: compare against this ref (default: the
                      remote's default branch).
+  --level <light|standard|deep>
+                     How strong a review to ask for (default standard). The
+                     level picks each reviewer's model from tiers.conf. The
+                     script raises the level for a large change or one that
+                     touches a path listed in the repository's
+                     .cross-review-sensitive file.
   --model <name>=<model>
-                     Model for one reviewer, for example codex=gpt-6.1-sol or
-                     agy=gemini-4-neon-high. Repeatable. Without it each
-                     reviewer uses its CLI's own default model.
+                     Model for one reviewer, overriding the level, for
+                     example codex=gpt-6.2-astra. Repeatable.
+
+  peer-review.sh --list-models    Show the models each installed CLI offers now.
+  peer-review.sh --check-models   Check tiers.conf against those models.
 
 Run it from inside the repository. Without --pr it reviews everything on the
 current branch since it left the base, including uncommitted changes.
@@ -29,9 +37,10 @@ to stdout. A reviewer cannot itself request reviews.
 
 Environment:
   CROSS_REVIEW_TIMEOUT       Seconds allowed per reviewer (default 1200).
-  CROSS_REVIEW_CLAUDE_MODEL  Default model for the claude reviewer.
-  CROSS_REVIEW_CODEX_MODEL   Default model for the codex reviewer.
-  CROSS_REVIEW_AGY_MODEL     Default model for the agy reviewer.
+  CROSS_REVIEW_CLAUDE_MODEL  Model for the claude reviewer, overriding the level.
+  CROSS_REVIEW_CODEX_MODEL   Model for the codex reviewer, overriding the level.
+  CROSS_REVIEW_AGY_MODEL     Model for the agy reviewer, overriding the level.
+  CROSS_REVIEW_TIERS         Path to a different tiers file.
 EOF
 }
 
@@ -57,6 +66,95 @@ find_bin() {
   printf '%s\n' "$found"
 }
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+tiers_file="${CROSS_REVIEW_TIERS:-$script_dir/../tiers.conf}"
+
+# Prints "model effort" for a level and reviewer from the tiers file.
+tier_lookup() {
+  [ -f "$tiers_file" ] || return 1
+  awk -v level="$1" -v reviewer="$2" \
+    '$1 == level && $2 == reviewer { print $3, $4; found = 1; exit } END { exit !found }' "$tiers_file"
+}
+
+# Prints the model names a CLI offers now, one per line.
+catalog() {
+  local bin
+  bin="$(find_bin "$1")" || return 1
+  case "$1" in
+    # These aliases always point at the newest model of each family.
+    claude) printf 'fable\nopus\nsonnet\nhaiku\n' ;;
+    codex) "$bin" debug models 2>/dev/null | jq -r '.models[] | select(.visibility == "list") | .slug' ;;
+    agy) "$bin" models 2>/dev/null | awk -F '\t' 'NF >= 2 { print $1 }' ;;
+  esac
+}
+
+list_models() {
+  local bin
+  if find_bin claude > /dev/null; then
+    printf 'claude (aliases for the newest model of each family; a full model name also works)\n'
+    printf '  fable\n  opus\n  sonnet\n  haiku\n'
+  else
+    printf 'claude: not installed\n'
+  fi
+  if bin="$(find_bin codex)"; then
+    printf 'codex (efforts: low to max, some also ultra)\n'
+    "$bin" debug models 2>/dev/null \
+      | jq -r '.models[] | select(.visibility == "list") | "  \(.slug)  -  \(.description)"' \
+      || printf '  (could not read the Codex catalog)\n'
+  else
+    printf 'codex: not installed\n'
+  fi
+  if bin="$(find_bin agy)"; then
+    printf 'agy (the effort is part of the model name)\n'
+    "$bin" models 2>/dev/null | awk -F '\t' 'NF >= 2 { print "  " $1 "  -  " $2 }' \
+      || printf '  (could not read the agy catalog)\n'
+  else
+    printf 'agy: not installed\n'
+  fi
+}
+
+# Reports tiers.conf entries a CLI no longer offers, or that Codex itself
+# describes as an older generation. Exits 1 if it reported anything.
+check_models() {
+  local problems=0 level reviewer model effort offered description bin
+  [ -f "$tiers_file" ] || die "no tiers file at $tiers_file"
+  while read -r level reviewer model effort; do
+    case "$level" in ""|\#*) continue ;; esac
+    if ! offered="$(catalog "$reviewer")" || [ -z "$offered" ]; then
+      printf 'skipped %s %s: cannot read the %s model list here\n' "$level" "$reviewer" "$reviewer"
+      continue
+    fi
+    if ! printf '%s\n' "$offered" | grep -qxF -- "$model"; then
+      printf 'outdated: %s %s uses %s, which %s no longer offers\n' "$level" "$reviewer" "$model" "$reviewer"
+      problems=1
+      continue
+    fi
+    if [ "$reviewer" = "codex" ] && bin="$(find_bin codex)"; then
+      description="$("$bin" debug models 2>/dev/null \
+        | jq -r --arg slug "$model" '.models[] | select(.slug == $slug) | .description')"
+      case "$description" in
+        *"revious generation"*|*egacy*)
+          printf 'aging: %s codex uses %s, which Codex describes as: %s\n' "$level" "$model" "$description"
+          problems=1
+          ;;
+      esac
+    fi
+  done < "$tiers_file"
+  [ "$problems" -eq 0 ] && printf 'tiers.conf matches what the installed CLIs offer\n'
+  return "$problems"
+}
+
+case "${1:-}" in
+  --list-models)
+    list_models
+    exit 0
+    ;;
+  --check-models)
+    check_models
+    exit $?
+    ;;
+esac
+
 if [ -n "${CROSS_REVIEW_ACTIVE:-}" ]; then
   die "this agent is already acting as a peer reviewer; reviewers must not request reviews"
 fi
@@ -65,12 +163,32 @@ model_claude="${CROSS_REVIEW_CLAUDE_MODEL:-}"
 model_codex="${CROSS_REVIEW_CODEX_MODEL:-}"
 model_agy="${CROSS_REVIEW_AGY_MODEL:-}"
 
+effort_codex=""
+level=""
+level_note=""
+
 model_for() {
   case "$1" in
     claude) printf '%s' "$model_claude" ;;
     codex) printf '%s' "$model_codex" ;;
     agy) printf '%s' "$model_agy" ;;
   esac
+}
+
+level_rank() {
+  case "$1" in
+    light) printf '1' ;;
+    standard) printf '2' ;;
+    deep) printf '3' ;;
+  esac
+}
+
+# Raises the level to at least $1, remembering why.
+raise_level() {
+  if [ "$(level_rank "$level")" -lt "$(level_rank "$1")" ]; then
+    level_note="raised from $requested_level: $2"
+    level="$1"
+  fi
 }
 
 self=""
@@ -99,6 +217,14 @@ while [ $# -gt 0 ]; do
     --base)
       [ $# -ge 2 ] || die "--base needs a ref"
       base="$2"
+      shift 2
+      ;;
+    --level)
+      [ $# -ge 2 ] || die "--level needs light, standard or deep"
+      case "$2" in
+        light|standard|deep) level="$2" ;;
+        *) die "--level must be light, standard or deep" ;;
+      esac
       shift 2
       ;;
     --model)
@@ -227,6 +353,67 @@ $untracked"
 fi
 [ -s "$work/diff.patch" ] || [ -n "${untracked:-}" ] || die "there is nothing to review"
 
+# Settle the review level. The requester's choice is a starting point: facts
+# about the change can raise it, never lower it.
+level_source="requested"
+if [ -z "$level" ]; then
+  level="standard"
+  level_source="default"
+fi
+requested_level="$level"
+changed_files="$(sed -n 's|^diff --git a/.* b/||p' "$work/diff.patch")
+${untracked:-}"
+changed_lines="$(grep -E '^[+-]' "$work/diff.patch" | grep -cvE '^(\+\+\+|---) ' || true)"
+# New files that are not tracked yet are part of the change too.
+while IFS= read -r untracked_file; do
+  [ -f "$untracked_file" ] || continue
+  changed_lines=$((changed_lines + $(wc -l < "$untracked_file")))
+done <<FILES
+${untracked:-}
+FILES
+if [ "$changed_lines" -gt 1500 ]; then
+  raise_level deep "$changed_lines changed lines"
+elif [ "$changed_lines" -gt 400 ]; then
+  raise_level standard "$changed_lines changed lines"
+fi
+if [ -f "$root/.cross-review-sensitive" ]; then
+  while IFS= read -r pattern; do
+    case "$pattern" in ""|\#*) continue ;; esac
+    while IFS= read -r changed_file; do
+      [ -n "$changed_file" ] || continue
+      # shellcheck disable=SC2254
+      case "$changed_file" in
+        $pattern)
+          raise_level deep "$changed_file matches sensitive path $pattern"
+          break 2
+          ;;
+      esac
+    done <<FILES
+$changed_files
+FILES
+  done < "$root/.cross-review-sensitive"
+fi
+
+# A model named on the command line or in the environment wins over the level.
+for reviewer in $reviewers; do
+  [ -z "$(model_for "$reviewer")" ] || continue
+  if tier="$(tier_lookup "$level" "$reviewer")"; then
+    tier_model="${tier%% *}"
+    tier_effort="${tier#* }"
+    case "$reviewer" in
+      claude) model_claude="$tier_model" ;;
+      codex)
+        model_codex="$tier_model"
+        [ "$tier_effort" = "-" ] || effort_codex="$tier_effort"
+        ;;
+      agy) model_agy="$tier_model" ;;
+    esac
+  fi
+done
+
+level_label="$level"
+[ -z "$level_note" ] || level_label="$level ($level_note)"
+
 cat > "$work/prompt.txt" <<EOF
 You are a peer reviewer for another engineer's change. Review: $scope.
 
@@ -349,6 +536,7 @@ run_reviewer() {
         return 1
       fi
       [ -z "$model" ] || model_args=(-m "$model")
+      [ -z "$effort_codex" ] || model_args+=(-c "model_reasoning_effort=$effort_codex")
       with_timeout "$bin" exec -s read-only --ephemeral --color never --disable apps \
         ${model_args[@]+"${model_args[@]}"} \
         ${overrides[@]+"${overrides[@]}"} -o "$out" "$prompt" \
@@ -387,6 +575,7 @@ done
 [ -n "$started" ] || die "none of the requested reviewers are installed:$skipped"
 
 printf 'Reviewing %s\n' "$scope" >&2
+printf 'Level: %s\n' "$level_label" >&2
 printf 'Waiting for:%s\n' "$started" >&2
 
 failed=""
@@ -401,7 +590,13 @@ for reviewer in $started; do
   done
   reviewer_pids="$remaining_pids"
   reviewer_label="$reviewer"
-  [ -z "$(model_for "$reviewer")" ] || reviewer_label="$reviewer ($(model_for "$reviewer"))"
+  if [ -n "$(model_for "$reviewer")" ]; then
+    reviewer_label="$reviewer ($(model_for "$reviewer")"
+    if [ "$reviewer" = "codex" ] && [ -n "$effort_codex" ]; then
+      reviewer_label="$reviewer_label, $effort_codex effort"
+    fi
+    reviewer_label="$reviewer_label)"
+  fi
   printf '\n===== Peer review by %s =====\n' "$reviewer_label"
   if [ "$status" -ne 0 ] || [ ! -s "$work/$reviewer.md" ]; then
     failed="$failed $reviewer"
@@ -423,7 +618,7 @@ for reviewer in $started; do
   if [ "$post" -eq 1 ]; then
     {
       printf '### Peer review by %s\n\n' "$reviewer_label"
-      printf 'Reviewed commit `%s`. Automated read-only review requested through the cross-review skill.\n\n' "$head_sha"
+      printf 'Reviewed commit `%s` at review level %s. Automated read-only review requested through the cross-review skill.\n\n' "$head_sha" "$level_label"
       cat "$work/$reviewer.md"
     } > "$work/$reviewer.comment.md"
     if gh pr comment "$pr" --body-file "$work/$reviewer.comment.md" >/dev/null; then

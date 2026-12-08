@@ -29,6 +29,15 @@ if [ "$name" = "codex" ] && [ "${1:-}" = "mcp" ]; then
   printf '%s\n' "${STUB_CODEX_MCP_JSON:-[]}"
   exit 0
 fi
+if [ "$name" = "codex" ] && [ "${1:-}" = "debug" ]; then
+  printf '%s\n' '{"models":[{"slug":"gpt-6.2-sol","visibility":"list","description":"Fast model."},{"slug":"gpt-6.2-astra","visibility":"list","description":"Most capable."},{"slug":"gpt-6.1-sol","visibility":"list","description":"Previous generation model."},{"slug":"hidden-one","visibility":"hide","description":"Hidden."}]}'
+  exit 0
+fi
+if [ "$name" = "agy" ] && [ "${1:-}" = "models" ]; then
+  printf 'Fetching available models...\n'
+  printf 'gemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
+  exit 0
+fi
 out=""
 previous=""
 for argument in "$@"; do
@@ -121,6 +130,46 @@ run env CROSS_REVIEW_AGY_MODEL=neon-env "$SCRIPT" --reviewer claude --reviewer c
   --model claude=opus-x --model codex=sol-x
 check "each reviewer gets the model chosen for it" \
   '[ "$status" -eq 0 ] && grep -q -- "--model opus-x" "$sandbox/args.log" && grep -q "^codex: exec .* -m sol-x " "$sandbox/args.log" && grep -q "^agy: --mode plan .*--model neon-env -p" "$sandbox/args.log" && has "Peer review by codex (sol-x)"'
+
+: > "$sandbox/args.log"
+run "$SCRIPT" --reviewer claude --reviewer codex --reviewer agy
+check "with no level, reviewers use the standard models" \
+  '[ "$status" -eq 0 ] && has "Level: standard" && grep -q -- "--model sonnet" "$sandbox/args.log" && grep -q "^codex: exec .* -m gpt-6.2-sol -c model_reasoning_effort=high " "$sandbox/args.log" && grep -q "^agy: .*--model gemini-4-neon-medium -p" "$sandbox/args.log"'
+
+: > "$sandbox/args.log"
+run "$SCRIPT" --reviewer claude --reviewer codex --level light
+check "a light review uses the light models" \
+  '[ "$status" -eq 0 ] && grep -q -- "--model haiku" "$sandbox/args.log" && grep -q "model_reasoning_effort=low" "$sandbox/args.log" && has "Peer review by codex (gpt-6.2-sol, low effort)"'
+
+: > "$sandbox/args.log"
+printf '# risky places\nfile.*\n' > "$project/.cross-review-sensitive"
+git -C "$project" add .cross-review-sensitive
+git -C "$project" -c user.name=t -c user.email=t@example.com commit -q -m sensitive
+run "$SCRIPT" --reviewer claude --reviewer codex --level light
+check "a sensitive path raises a light review to deep" \
+  '[ "$status" -eq 0 ] && has "Level: deep (raised from light: file.txt matches sensitive path" && grep -q -- "--model fable" "$sandbox/args.log" && grep -q -- "-m gpt-6.2-astra -c model_reasoning_effort=max" "$sandbox/args.log"'
+
+: > "$sandbox/args.log"
+run "$SCRIPT" --reviewer codex --level light --model codex=chosen-by-user
+check "a named model wins over the level" '[ "$status" -eq 0 ] && grep -q -- "-m chosen-by-user " "$sandbox/args.log"'
+git -C "$project" rm -q .cross-review-sensitive
+git -C "$project" -c user.name=t -c user.email=t@example.com commit -q -m "drop sensitive list"
+
+for n in $(seq 1 450); do printf 'line %s\n' "$n"; done > "$project/big.txt"
+run "$SCRIPT" --reviewer codex --level light
+check "a large change raises a light review to standard" '[ "$status" -eq 0 ] && has "Level: standard (raised from light: 4"'
+rm "$project/big.txt"
+
+run "$SCRIPT" --check-models
+check "the shipped tiers match the stand-in catalogs" '[ "$status" -eq 0 ] && has "matches what the installed CLIs offer"'
+
+printf 'deep codex gpt-9-gone max\nlight codex gpt-6.1-sol low\n' > "$sandbox/old-tiers.conf"
+run env CROSS_REVIEW_TIERS="$sandbox/old-tiers.conf" "$SCRIPT" --check-models
+check "a removed or aging model in the tiers is reported" \
+  '[ "$status" -ne 0 ] && has "outdated: deep codex uses gpt-9-gone" && has "aging: light codex uses gpt-6.1-sol"'
+
+run "$SCRIPT" --list-models
+check "the live model list hides models a CLI does not list" '[ "$status" -eq 0 ] && has "gpt-6.2-astra" && has "gemini-4-neon-xhigh" && ! has "hidden-one"'
 
 run "$SCRIPT" --self claude --model nobody=x
 check "a model for an unknown reviewer is refused" '[ "$status" -ne 0 ] && has "unknown reviewer: nobody"'
