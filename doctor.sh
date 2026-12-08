@@ -253,6 +253,20 @@ else
   skip "claude not installed"
 fi
 
+printf '\n=== Cross-review models ===\n'
+peer_review="$REPO_DIR/shared/skills/cross-review/scripts/peer-review.sh"
+if model_report="$("$peer_review" --check-models 2>&1)"; then
+  pass "review level models are all offered by the installed CLIs"
+else
+  while IFS= read -r model_line; do
+    case "$model_line" in
+      outdated:*|aging:*) warn "${model_line} (update shared/skills/cross-review/tiers.conf; see: peer-review.sh --list-models)" ;;
+    esac
+  done <<MODELS
+$model_report
+MODELS
+fi
+
 printf '\nSummary: %d passed, %d warning(s), %d failed\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
