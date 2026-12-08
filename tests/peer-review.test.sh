@@ -44,6 +44,7 @@ esac
 body="Finding from $name."
 case "$mode" in
   noverdict) ;;
+  blank) body="   " ;;
   midverdict) body="$body
 I cannot say VERDICT: approve until I see more." ;;
   *) body="$body
@@ -121,13 +122,20 @@ check "a failing reviewer makes the run fail" '[ "$status" -ne 0 ] && has "no re
 run env STUB_AGY_MODE=noverdict "$SCRIPT" --self claude
 check "a reply without a verdict is not a review" '[ "$status" -ne 0 ] && has "incomplete: agy"'
 
+run env STUB_CODEX_MODE=blank "$SCRIPT" --self claude
+check "a blank reply is incomplete and the other review is still shown" \
+  '[ "$status" -ne 0 ] && has "incomplete: codex" && has "Finding from agy."'
+
 run env STUB_AGY_MODE=midverdict "$SCRIPT" --self claude
 check "a verdict mentioned mid-reply is not a verdict" '[ "$status" -ne 0 ] && has "incomplete: agy"'
 
 : > "$sandbox/args.log"
-run env STUB_CODEX_MCP_JSON='[{"name":"deploy-tool"},{"name":"fetch"}]' "$SCRIPT" --reviewer codex
+run env STUB_CODEX_MCP_JSON='[{"name":"deploy-tool","enabled":false},{"name":"fetch","enabled":false}]' "$SCRIPT" --reviewer codex
 check "Codex reviews with every MCP server switched off" \
-  '[ "$status" -eq 0 ] && grep -q "mcp_servers.deploy-tool.enabled=false.*mcp_servers.fetch.enabled=false" "$sandbox/args.log" && grep -q "codex: exec -s read-only" "$sandbox/args.log"'
+  '[ "$status" -eq 0 ] && grep -q "^codex: exec -s read-only .*mcp_servers.deploy-tool.enabled=false .*mcp_servers.fetch.enabled=false" "$sandbox/args.log"'
+
+run env STUB_CODEX_MCP_JSON='[{"name":"deploy-tool","enabled":true}]' "$SCRIPT" --reviewer codex
+check "Codex does not review if an MCP server stays enabled" '[ "$status" -ne 0 ] && has "still enabled"'
 
 : > "$sandbox/args.log"
 run "$SCRIPT" --reviewer claude --reviewer agy

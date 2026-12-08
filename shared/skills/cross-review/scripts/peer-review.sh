@@ -198,9 +198,6 @@ $context_note
 
 Rules:
 - This is read-only. Do not edit, create, delete, stage or commit anything.
-- Use only your file reading and searching tools. Do not run shell commands:
-  nobody is present to approve one, and a refused command can end the review
-  with no output.
 - Do not ask any other agent or tool for a review.
 - Look for real defects: wrong behavior, broken edge cases, security or data
   loss risks, missing or misleading tests, and broken project rules. Skip
@@ -285,15 +282,42 @@ run_reviewer() {
             return 1
             ;;
         esac
-        overrides+=(-c "mcp_servers.$server.enabled=false")
+        # A server from config.toml takes a plain off switch. One that comes
+        # from a plugin has no entry there, so it needs a whole disabled entry.
+        # Use whichever form Codex accepts for this server.
+        local form accepted=""
+        for form in "mcp_servers.$server.enabled=false" \
+          "mcp_servers.$server={command=\"/usr/bin/false\",enabled=false}"; do
+          if "$bin" mcp list --json -c "$form" > /dev/null 2>&1; then
+            accepted="$form"
+            break
+          fi
+        done
+        if [ -z "$accepted" ]; then
+          printf 'could not switch off Codex MCP server %s\n' "$server" >> "$log"
+          return 1
+        fi
+        overrides+=(-c "$accepted")
       done
-      with_timeout "$bin" exec -s read-only --ephemeral --color never \
+      # Confirm the switches took effect before trusting them.
+      if ! "$bin" mcp list --json ${overrides[@]+"${overrides[@]}"} 2>> "$log" \
+        | jq -e 'all(.[]; .enabled == false)' > /dev/null 2>> "$log"; then
+        printf 'a Codex MCP server is still enabled, so no review was run\n' >> "$log"
+        return 1
+      fi
+      with_timeout "$bin" exec -s read-only --ephemeral --color never --disable apps \
         ${overrides[@]+"${overrides[@]}"} -o "$out" "$prompt" \
         >> "$log" 2>&1 < /dev/null
       ;;
     agy)
-      # agy's -p takes the prompt as its value, so it must come last.
-      with_timeout "$bin" --mode plan --print-timeout "${timeout_seconds}s" -p "$prompt" \
+      # A refused tool ends agy's headless run with no output, so steer it
+      # away from the shell. Codex is not told this: it reads files through
+      # its sandboxed shell. agy's -p takes the prompt as its value, so it
+      # must come last.
+      local agy_prompt="$prompt
+
+Use only your file reading and searching tools. Do not run shell commands: nobody is present to approve one, and a refused command ends the review with no output."
+      with_timeout "$bin" --mode plan --print-timeout "${timeout_seconds}s" -p "$agy_prompt" \
         > "$out" 2> "$log" < /dev/null
       ;;
   esac
@@ -321,7 +345,14 @@ printf 'Waiting for:%s\n' "$started" >&2
 failed=""
 for reviewer in $started; do
   status=0
-  wait "$(cat "$work/$reviewer.pid")" || status=$?
+  reviewer_pid="$(cat "$work/$reviewer.pid")"
+  wait "$reviewer_pid" || status=$?
+  # It has finished, so cleanup must not signal that process ID again.
+  remaining_pids=""
+  for pid in $reviewer_pids; do
+    [ "$pid" = "$reviewer_pid" ] || remaining_pids="$remaining_pids $pid"
+  done
+  reviewer_pids="$remaining_pids"
   printf '\n===== Peer review by %s =====\n' "$reviewer"
   if [ "$status" -ne 0 ] || [ ! -s "$work/$reviewer.md" ]; then
     failed="$failed $reviewer"
@@ -333,8 +364,8 @@ for reviewer in $started; do
   printf '\n'
   # The last non-blank line must be the verdict itself; mentioning one
   # mid-reply does not count. Markdown emphasis around it is tolerated.
-  last_line="$(grep -v '^[[:space:]]*$' "$work/$reviewer.md" | tail -n 1 | tr -d '*_`' \
-    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  last_line="$({ grep -v '^[[:space:]]*$' "$work/$reviewer.md" || true; } | tail -n 1 \
+    | tr -d '*_`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
   if [ "$last_line" != "VERDICT: approve" ] && [ "$last_line" != "VERDICT: changes-requested" ]; then
     failed="$failed $reviewer"
     printf '(incomplete: %s gave no verdict, so this is not a finished review)\n' "$reviewer"
