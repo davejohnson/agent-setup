@@ -1,17 +1,17 @@
 # Portable allow and safety prompt rules managed by agent-setup.
-# Symlinked to ~/.codex/rules/agent-setup.rules so Codex can continue
+# Copied as a regular file to ~/.codex/rules/agent-setup.rules (Codex skips
+# symlinked .rules files inside ~/.codex/rules/) so Codex can continue
 # appending machine-local interactive approvals to ~/.codex/rules/default.rules.
 
 # Read-only GitHub CLI commands
-prefix_rule(pattern=["gh", "pr", "view"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "list"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "checks"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "diff"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "status"], decision="allow")
-prefix_rule(pattern=["gh", "issue", "view"], decision="allow")
-prefix_rule(pattern=["gh", "issue", "list"], decision="allow")
-prefix_rule(pattern=["gh", "run", "view"], decision="allow")
-prefix_rule(pattern=["gh", "run", "list"], decision="allow")
+prefix_rule(pattern=["gh", "pr", ["view", "list", "checks", "diff", "status"]], decision="allow")
+prefix_rule(pattern=["gh", "issue", ["view", "list", "status"]], decision="allow")
+prefix_rule(pattern=["gh", "run", ["view", "list"]], decision="allow")
+prefix_rule(pattern=["gh", "repo", ["view", "list"]], decision="allow")
+prefix_rule(pattern=["gh", "workflow", ["view", "list"]], decision="allow")
+prefix_rule(pattern=["gh", "release", ["view", "list"]], decision="allow")
+prefix_rule(pattern=["gh", "search", ["repos", "issues", "prs", "code"]], decision="allow")
+prefix_rule(pattern=["gh", "auth", "status"], decision="allow")
 
 # Routine git commands
 prefix_rule(pattern=["git", "status"], decision="allow")

@@ -273,6 +273,37 @@ sync_skills_into() {
   done
 }
 
+copy_file() {
+  local src="$1"
+  local dst="$2"
+
+  if [ ! -f "$src" ]; then
+    warn "Source file does not exist, skipping: $src"
+    return 0
+  fi
+
+  if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then
+    return 0
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -L "$dst" ]; then
+      log "[dry-run] replace symlink $dst with regular file copied from $src"
+    else
+      log "[dry-run] copy $src -> $dst"
+    fi
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$dst")"
+  local tmp_file
+  tmp_file="$(mktemp "$(dirname "$dst")/.agent-setup.XXXXXX")"
+  cp "$src" "$tmp_file"
+  chmod 644 "$tmp_file"
+  mv -f "$tmp_file" "$dst"
+  log "Synced regular file $dst from $src"
+}
+
 # 1. Shared ~/.agents layer (guidance + Codex-native skill directory)
 if [ -d "$HOME/.agents/.git" ]; then
   warn "$HOME/.agents is still a git repo (legacy agents checkout); replaced entries will be backed up under $HOME/.agent-setup-backups/"
@@ -302,7 +333,9 @@ if command -v codex >/dev/null 2>&1 || [ -d "$HOME/.codex" ]; then
   if [ -f "$REPO_DIR/shared/guidance/bug-fixes.md" ]; then
     link_path "$REPO_DIR/shared/guidance/bug-fixes.md" "$HOME/.codex/guidance/bug-fixes.md"
   fi
-  link_path "$REPO_DIR/codex/agent-setup.rules" "$HOME/.codex/rules/agent-setup.rules"
+  # Codex ignores symlinked .rules files inside a real ~/.codex/rules directory,
+  # so copy agent-setup.rules as a regular file.
+  copy_file "$REPO_DIR/codex/agent-setup.rules" "$HOME/.codex/rules/agent-setup.rules"
 
   if command -v codex >/dev/null 2>&1; then
     if ! command -v uvx >/dev/null 2>&1; then

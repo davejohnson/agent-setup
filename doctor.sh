@@ -61,6 +61,20 @@ check_symlink() {
   fi
 }
 
+check_copied_file() {
+  local dst="$1"
+  local expected_src="$2"
+  if [ -L "$dst" ]; then
+    fail "$dst is a symlink (Codex ignores symlinked .rules files; run ./sync.sh)"
+  elif [ ! -f "$dst" ]; then
+    fail "$dst is missing (run ./sync.sh)"
+  elif cmp -s "$expected_src" "$dst"; then
+    pass "$dst matches $expected_src (regular file)"
+  else
+    fail "$dst differs from $expected_src (run ./sync.sh)"
+  fi
+}
+
 check_skills_dir() {
   local target_skills_dir="$1"
   local skill_dir
@@ -216,7 +230,7 @@ if command -v codex >/dev/null 2>&1 || [ -d "$HOME/.codex" ]; then
   if [ -f "$REPO_DIR/shared/guidance/bug-fixes.md" ]; then
     check_symlink "$HOME/.codex/guidance/bug-fixes.md" "$REPO_DIR/shared/guidance/bug-fixes.md"
   fi
-  check_symlink "$HOME/.codex/rules/agent-setup.rules" "$REPO_DIR/codex/agent-setup.rules"
+  check_copied_file "$HOME/.codex/rules/agent-setup.rules" "$REPO_DIR/codex/agent-setup.rules"
   if command -v codex >/dev/null 2>&1; then
     if codex mcp get fetch >/dev/null 2>&1; then
       pass "codex fetch MCP server registered"
