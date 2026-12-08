@@ -1,5 +1,5 @@
 {
-  "agentMode": "accept-edits",
+  "agentMode": "auto",
   "allow": [
     "mcp(fetch/*)",
     "command(gh pr view)",

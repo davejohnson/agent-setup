@@ -165,7 +165,7 @@ merge_permissions() {
           | add
         )
         + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
-        + (if ($src.agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default")) then 1 else 0 end)
+        + (if ($src.agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default" or ($src.agentMode == "auto" and $doc.agentMode == "accept-edits"))) then 1 else 0 end)
       | . as $add_count
       | (
           ["allow", "ask", "deny"]
@@ -199,7 +199,7 @@ merge_permissions() {
   tmp_file="$(mktemp "$(dirname "$dst_settings")/.agent-setup.XXXXXX")"
 
   printf '%s\n' "$existing_json" | jq --argjson src "$src_policy" '
-    (if ($src.agentMode != null and (.agentMode == null or .agentMode == "" or .agentMode == "default")) then
+    (if ($src.agentMode != null and (.agentMode == null or .agentMode == "" or .agentMode == "default" or ($src.agentMode == "auto" and .agentMode == "accept-edits"))) then
        .agentMode = $src.agentMode
      else
        .

@@ -119,7 +119,7 @@ check_permissions_merged() {
           | "defaultMode: \($src[0].defaultMode)"
         ),
         (
-          select($src[0].agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default"))
+          select($src[0].agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default" or ($src[0].agentMode == "auto" and $doc.agentMode == "accept-edits")))
           | "agentMode: \($src[0].agentMode)"
         )
     ' "$dst_settings"
@@ -199,6 +199,13 @@ if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then
   check_skills_dir "$HOME/.gemini/config/skills"
   check_symlink "$HOME/.gemini/config/mcp_config.json" "$REPO_DIR/agy/mcp_config.json"
   check_permissions_merged "$REPO_DIR/agy/permissions.json" "$HOME/.gemini/antigravity-cli/settings.json" "agy"
+  if [ "$(uname -s)" = "Linux" ] && command -v unshare >/dev/null 2>&1; then
+    if unshare --user true >/dev/null 2>&1; then
+      pass "Linux unprivileged user namespaces available (supports agy auto mode)"
+    else
+      warn "Linux unprivileged user namespaces are blocked; agy auto mode requires them (check kernel.apparmor_restrict_unprivileged_userns)"
+    fi
+  fi
 else
   skip "agy not installed"
 fi
