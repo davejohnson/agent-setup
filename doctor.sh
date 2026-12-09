@@ -129,7 +129,7 @@ check_permissions_merged() {
           | "\($k): \($item)"
         ),
         (
-          select($src[0].defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default"))
+          select($src[0].defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "" or $doc.permissions.defaultMode == "default" or ($src[0].defaultMode == "auto" and $doc.permissions.defaultMode == "acceptEdits")))
           | "defaultMode: \($src[0].defaultMode)"
         ),
         (

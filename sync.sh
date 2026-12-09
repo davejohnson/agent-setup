@@ -164,7 +164,7 @@ merge_permissions() {
             )
           | add
         )
-        + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "default")) then 1 else 0 end)
+        + (if ($src.defaultMode != null and ($doc.permissions.defaultMode == null or $doc.permissions.defaultMode == "" or $doc.permissions.defaultMode == "default" or ($src.defaultMode == "auto" and $doc.permissions.defaultMode == "acceptEdits"))) then 1 else 0 end)
         + (if ($src.agentMode != null and ($doc.agentMode == null or $doc.agentMode == "" or $doc.agentMode == "default" or ($src.agentMode == "auto" and $doc.agentMode == "accept-edits"))) then 1 else 0 end)
       | . as $add_count
       | (
@@ -205,7 +205,7 @@ merge_permissions() {
        .
      end)
     | .permissions = (.permissions // {})
-    | if ($src.defaultMode != null and (.permissions.defaultMode == null or .permissions.defaultMode == "default")) then
+    | if ($src.defaultMode != null and (.permissions.defaultMode == null or .permissions.defaultMode == "" or .permissions.defaultMode == "default" or ($src.defaultMode == "auto" and .permissions.defaultMode == "acceptEdits"))) then
         .permissions.defaultMode = $src.defaultMode
       else
         .
